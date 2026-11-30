@@ -66,7 +66,7 @@ default:
 pname:
   compiler_args: -g3 -Wall ...
   linker_args: -s -ltco ...
-  libraries_names: [pthread, raylib, ...],
+  libraries_names: [pthread, raylib, ...]
   scripts:
 
 ...
@@ -86,7 +86,7 @@ default:
   scripts:
     pre: clean
 
-pname: {
+pname:
   compiler_args: -g3 -Wall ...
   linker_args: -s -ltco ...
   libraries_names: []
@@ -219,3 +219,18 @@ directories:
     pre: <script to execute before the compilation begin>
     post: <script to execute after the compilation end>
 ```
+
+### Comments
+
+Comments are **not supported**: `#` has no special meaning in `icb.yaml`. Everything after the `:` is the value, so a `# ...` at the end of a line is part of that value (after a list, `[a, b] # ...`, it is an error), and a line that starts with `#` is read like any other line: it has to be a `key: value` line, without a `:` the file is rejected. Do not put comments in the file. For `compiler_args`, `linker_args` and the scripts this matters even more: the value is passed to the shell, which treats everything after a `#` as its own comment, so the rest of the command is silently cut.
+
+### Errors in the file
+
+If `icb.yaml` is not valid `icb` prints the line and the reason and exits with code 5. It is not valid when:
+
+- a line has no `:` (block lists such as `- src` are not supported either),
+- a key is empty or is repeated inside the same section,
+- the indentation does not match the section (keys of a section are indented the same, a section is indented more than its name),
+- a list `[` is never closed (the lines of a list are indented more than its key, only the closing `]` may be at the key's indentation), or there is text after the closing `]`.
+
+A source directory that does not exist is only a warning, but `icb` stops (exit code 6) if no source file is found at all. `icb --gen` does not overwrite an existing `icb.yaml`.

@@ -45,7 +45,7 @@ TEMPLATE = """compiler:
   target: exe
   compiler_style: gcc
   compiler_exe: gcc
-  linker_exe: ld
+  linker_exe: gcc
 
 directories:
   project_dir: .
@@ -258,38 +258,31 @@ PROGRRESS_PREFIXES: list[str] = ["|", "+", "-"]
 PROGRESS_STATUS: list[str] = [f"{COLS.FG_BLUE}Processing", f"{COLS.FG_GREEN}Done", f"{COLS.FG_RED}Failed"]
 
 
-def parse_array(v: str):
-	op = v.find("[")
-	cl = v.find("]")
-	elems: list[str] = v[op + 1:cl].split(",")
-	res = []
-	for e in elems:
-		s = e.strip()
-		if s != "":
-			res.append(s)
+class ConfigError(Exception):
+	"""
+	The configuration file is not valid, the message tells the line and what is wrong
+	"""
+
+
+def load_yaml(lines: list[str]) -> dict[str, any]:
+	"""
+	Load the given yaml lines as a dict, raises `ConfigError` if they are not valid
+	"""
+	res, _ = load_yaml_recursive(lines, 0, -1)
 	return res
 
 
-def post_process(sett: dict[str, str]) -> dict[str, str]:
+def load_config_file() -> dict[str, any]:
 	"""
-	Fixes artifact generated during parsing of the yaml
-	mainly parses arrays from raw strings
+	Loads `CONFIG_FILENAME`, if there is none the default template is used
 	"""
-	for k, v in sett.items():
-		if isinstance(v, dict):
-			sett[k] = post_process(v)
-		elif "[" in v and "]" in v:
-			sett[k] = parse_array(v)
-	return sett
+	if not os.path.isfile(CONFIG_FILENAME):
+		print(COLS.FG_YELLOW, f"[WARNING]{COLS.RESET} Config file \"{CONFIG_FILENAME}\" not found using the default template")
+		return load_yaml(TEMPLATE.splitlines())
 
-
-def load_yaml(file: str) -> dict[str, str]:
-	"""
-	Load the given yaml file as a dict
-	"""
-	start = 0
-	r, s = load_recursive(file, start, -1)
-	return post_process(r)
+	# `utf-8-sig` skips the BOM that some editors put at the start of the file
+	with open(CONFIG_FILENAME, encoding="utf-8-sig") as f:
+		return load_yaml(f.read().splitlines())
 
 
 def get_indentation(snippet: str) -> int:
@@ -302,69 +295,122 @@ def get_indentation(snippet: str) -> int:
 	return 0
 
 
-def load_recursive(file: str, start: int, prev_indent: int) -> (dict[str, str], int):
+def get_yaml_array(lines: list[str], line_num: int, start_index: int, key_indent: int) -> tuple[list[str], int]:
+	"""
+	Parses the list that opens with the `[` at column `start` of `lines[line_num]`, it can go on over more lines
+	The elements are separated by commas, a `[` `]` pair inside an element is part of the element
+	Returns the elements and the number of the line with the closing `]`
+	"""
+	depth = 0
+	elems: list[str] = []
+	elem = ""
+	num = line_num
+	col = start_index
+	while num < len(lines):
+		line = lines[num]
+
+		# if a line, other than the starting one, has a smaller indentation it has to be the closing ]. else that's an error
+		if num > line_num and line.strip() != "" and get_indentation(line) <= key_indent and not line.lstrip().startswith("]"):
+			raise ConfigError(f"line {num + 1}: the list opened at line {line_num + 1} is not closed")
+
+		while col < len(line):
+			char = line[col]
+			col += 1
+
+			if char == "[":
+				depth += 1
+				if depth == 1:
+					continue
+			elif char == "]":
+				depth -= 1
+				if depth == 0: # array end
+					after = line[col:].strip()
+					if after != "":
+						raise ConfigError(f"line {num + 1}: unexpected \"{after}\" after the closing \"]\"")
+					elem = " ".join(elem.split())
+					if elem != "":
+						elems.append(elem)
+					return elems, num
+			elif char == "," and depth == 1:
+				elem = " ".join(elem.split())
+				if elem != "":
+					elems.append(elem)
+				elem = ""
+				continue
+
+			elem += char
+
+		# a line break is a space
+		elem += " "
+		num += 1
+		col = 0
+
+	raise ConfigError(f"line {line_num + 1}: the list is never closed")
+
+
+def load_yaml_recursive(lines: list[str], line_num: int, prev_indent: int) -> tuple[dict[str, any], int]:
+	"""
+	Loads the section that starts at `lines[line_num]`: all the lines more indented than `prev_indent`
+	Returns the section and the number of the first line that is not part of it
+	"""
 	res: dict = {}
-	while True:
-
-		# `\n` position
-		newline = 0
-
-		try:
-			newline = file.find("\n", start)
-		except ValueError:
-			# reached end of file
-			return res, -1
-
-		if newline == -1:
-			# reached end of file
-			return res, -1
-
-		line = file[start:newline]
+	section_indent = -1
+	while line_num < len(lines):
+		line = lines[line_num]
 
 		# empty line. Just skip it
 		if line.strip() == "":
-			start = newline + 1
+			line_num += 1
 			continue
 
-		curr_indent = get_indentation(file[start:newline])
+		curr_indent = get_indentation(line)
 
 		# we went back to a previous indentation
 		# this section is done
 		if curr_indent <= prev_indent:
 			break
 
-		colon = file.find(":", start, newline)
+		# all the keys of a section have the same indentation
+		if section_indent == -1:
+			section_indent = curr_indent
+		elif curr_indent > section_indent:
+			raise ConfigError(f"line {line_num + 1}: unexpected indentation")
+		elif curr_indent < section_indent:
+			raise ConfigError(f"line {line_num + 1}: the indentation does not match any section")
 
-		key = file[start:colon].strip()
-		value = file[colon + 1:newline].strip()
+		colon = line.find(":")
+		if colon == -1:
+			raise ConfigError(f"line {line_num + 1}: expected \"key: value\", found \"{line.strip()}\"")
 
-		if "[" in value:
-			open_br = file.find("[", start)
-			clos_br = file.find("]", start)
-			value = file[open_br:clos_br + 1]
-			newline = file.find("\n", clos_br)
+		key = line[:colon].strip()
+		value = line[colon + 1:].strip()
 
-			res[key] = value
+		if key == "":
+			raise ConfigError(f"line {line_num + 1}: the key is empty")
+		if key in res:
+			raise ConfigError(f"line {line_num + 1}: the key \"{key}\" is already defined in this section")
+
+		if value.startswith("["):
+			res[key], line_num = get_yaml_array(lines, line_num, line.find("[", colon), curr_indent)
 		elif value == "":
 
 			# the next value is an object or empty value
-			next_indent = get_indentation(file[newline + 1:])
-			if (next_indent > curr_indent):
-				ret = load_recursive(file, newline + 1, curr_indent)
-				res[key] = ret[0]
-				if ret[1] < 0:
-					return res, -1
-				# o continue from where the recursion left off
-				start = ret[1]
+			next_line_num = line_num + 1
+			while next_line_num < len(lines) and lines[next_line_num].strip() == "":
+				next_line_num += 1
+
+			if next_line_num < len(lines) and get_indentation(lines[next_line_num]) > curr_indent:
+				res[key], line_num = load_yaml_recursive(lines, next_line_num, curr_indent)
+				# continue from where the recursion left off
 				continue
-			else:
-				res[key] = ""
+
+			res[key] = ""
 		else:
 			res[key] = value
 
-		start = newline + 1
+		line_num += 1
 
-	return res, start
+	return res, line_num
 
 
 def merge(a: dict, b: dict) -> dict:
@@ -384,6 +430,23 @@ def merge(a: dict, b: dict) -> dict:
 			res[key] = copy.deepcopy(a[key])
 
 	return res
+
+
+def get_array(d: any, key: str, val: list) -> list:
+	"""
+	Gets the list `key` from the dict `d`
+	A missing or empty value gives `val`, a single value is a list of one element
+	"""
+	try:
+		v = d[key]
+	except Exception:
+		return val
+
+	if isinstance(v, dict):
+		raise ConfigError(f"\"{key}\" must be a list, found a section")
+	if isinstance(v, str):
+		return val if v.strip() == "" else [v]
+	return v
 
 
 def get_value(d: any, key: str, val="") -> dict | str:
@@ -718,11 +781,7 @@ def parse_config_file(profile: str) -> dict[str, any]:
 	CONFIG_FILE_ABSOLUTE_PATH = os.path.abspath(CONFIG_FILENAME)
 
 	# load and parse the file
-	if os.path.isfile(CONFIG_FILENAME):
-		config_file = load_yaml(open(CONFIG_FILENAME).read())
-	else:
-		print(COLS.FG_YELLOW, f"[WARNING]{COLS.RESET} Config file \"{CONFIG_FILENAME}\" not found using the default template")
-		config_file = load_yaml(TEMPLATE)
+	config_file = load_config_file()
 
 	# --- Compiler settings ---
 	# get the compiler executable (gcc, g++, clang, rustc, etc)
@@ -749,12 +808,8 @@ def parse_config_file(profile: str) -> dict[str, any]:
 
 	settings[SETTING_SPECIFICS] = COMPILER_SPECIFIC_ARGS[compiler_type]
 
-	del compiler_type
-
 	# if no linker is specified use the compiler executable
 	settings[SETTING_LINKER] = get_value(compiler_settings, "linker_exe", settings[SETTING_COMPILER])
-
-	del compiler_settings
 
 	#
 	# --- Directories settings ---
@@ -767,37 +822,37 @@ def parse_config_file(profile: str) -> dict[str, any]:
 	# base directory for ALL the other directories and files
 	settings[SETTING_PROJECT_PATH] = get_value(directories_settings, "project_dir", "./")
 
-	os.chdir(settings[SETTING_PROJECT_PATH])
+	try:
+		os.chdir(settings[SETTING_PROJECT_PATH])
+	except FileNotFoundError:
+		print(f"{COLS.FG_RED}Nonexistant project directory \"{settings[SETTING_PROJECT_PATH]}\" Exiting{COLS.RESET}")
+		exit(4)
 
 	# name of the final executable
 	settings[SETTING_EXE_PATH_NAME] = get_value(directories_settings, "exe_path_name", "a.out")
 
-	os.makedirs(os.path.dirname(settings[SETTING_EXE_PATH_NAME]), exist_ok=True)
+	os.makedirs(os.path.dirname(settings[SETTING_EXE_PATH_NAME]) or ".", exist_ok=True)
 
 	targets: list[str] = []
 
-	for sdir in get_value(directories_settings, "source_dirs", ["src"]):
+	for sdir in get_array(directories_settings, "source_dirs", ["src"]):
+		if not os.path.isdir(sdir):
+			print(COLS.FG_YELLOW, f"[WARNING]{COLS.RESET} Source directory \"{sdir}\" not found")
 		for path, subdirs, files in os.walk(sdir):
 			for name in files:
 				targets.append(f"{path}/{name}")
 
-	del path, subdirs, files, sdir
-
 	settings[SETTING_SOURCE_FILES] = targets
-
-	del targets
 
 	#
 	# ---- Incudes ----
 	#
 
 	# create the includes args -> -IInclude -ISomelibrary/include -I...
-	settings[SETTING_INCLUDES] = get_value(directories_settings, "include_dirs", ["include"])
+	settings[SETTING_INCLUDES] = get_array(directories_settings, "include_dirs", ["include"])
 
 	settings[SETTING_OBJECTS_PATH] = get_value(directories_settings, "temp_dir", "obj")
 	os.makedirs(settings[SETTING_OBJECTS_PATH], exist_ok=True) # create the obj directory
-
-	del directories_settings
 
 	#
 	# ----- Profiles -----
@@ -806,12 +861,9 @@ def parse_config_file(profile: str) -> dict[str, any]:
 	if profile is None:
 		profile = "default"
 
-	if profile not in config_file:
-		print(COLS.FG_YELLOW, f"[WARNING]{COLS.FG_LIGHT_RED} Specified profile not found, using default empty profile.", COLS.RESET)
-
 	default_configuration = merge(EMPTY_PROFILE, get_value(config_file, "default", {}))
 
-	if profile not in config_file:
+	if profile != "default" and profile not in config_file:
 		print(f"{COLS.FG_YELLOW}[WARNING]{COLS.RESET} profile '{profile}' not found, using default.")
 
 	profile_settings = merge(default_configuration, get_value(config_file, profile, {}))
@@ -828,13 +880,13 @@ def parse_config_file(profile: str) -> dict[str, any]:
 	#
 
 	# create the library args -> -lSomelib -lSomelib2 -l...
-	settings[SETTING_LIBRARIES_NAMES] = get_value(profile_settings, "libraries_names", default_configuration["libraries_names"])
+	settings[SETTING_LIBRARIES_NAMES] = get_array(profile_settings, "libraries_names", default_configuration["libraries_names"])
 
 	# cant be sure if it has been created
 	# del lname
 
 	# create the libraries path args -> -LSomelibrary/lib -L...
-	settings[SETTING_LIBRARIES_PATHS] = get_value(profile_settings, "libraries_dirs", default_configuration["libraries_dirs"])
+	settings[SETTING_LIBRARIES_PATHS] = get_array(profile_settings, "libraries_dirs", default_configuration["libraries_dirs"])
 
 	# cant be sure if it has been created
 	# del ldname
@@ -1106,11 +1158,7 @@ def get_all_profiles_names() -> list[str]:
 	return all the profile names present in the config_file
 	"""
 
-	if os.path.isfile(CONFIG_FILENAME):
-		config_file = load_yaml(open(CONFIG_FILENAME).read())
-	else:
-		print(COLS.FG_YELLOW, f"[WARNING]{COLS.RESET} Config file \"{CONFIG_FILENAME}\" not found using the default template")
-		config_file = load_yaml(TEMPLATE)
+	config_file = load_config_file()
 
 	profiles: list[str] = []
 
@@ -1289,8 +1337,12 @@ def main():
 
 	# generate an empty profile
 	if "--gen" in args:
-		with open(CONFIG_FILENAME, "w") as f:
-			f.write(TEMPLATE)
+		try:
+			with open(CONFIG_FILENAME, "x") as f:
+				f.write(TEMPLATE)
+		except FileExistsError:
+			print(f"{COLS.FG_RED}\"{CONFIG_FILENAME}\" already exists, remove it to generate a new one Exiting{COLS.RESET}")
+			exit(1)
 		exit(0)
 
 	if "--help" in args or "-h" in args:
@@ -1367,6 +1419,10 @@ def main():
 		print(COLS.FG_GREEN, " --- Pre Script ---", COLS.RESET)
 		exe_script("pre", settings)
 
+	if not settings[SETTING_SOURCE_FILES]:
+		print(f"{COLS.FG_RED}No source files found, check \"source_dirs\" in \"{CONFIG_FILENAME}\" Exiting{COLS.RESET}")
+		exit(6)
+
 	if compilation_profile is None:
 		compilation_profile = "default"
 
@@ -1409,4 +1465,8 @@ def main():
 
 
 if __name__ == "__main__":
-	main()
+	try:
+		main()
+	except ConfigError as e:
+		print(f"{COLS.FG_RED}Invalid configuration file \"{CONFIG_FILENAME}\", {e} Exiting{COLS.RESET}")
+		exit(5)
