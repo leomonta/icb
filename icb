@@ -41,7 +41,6 @@ import sys                  # for arguments parsing
 import copy                 # for deep copy
 from typing import Callable # for callable
 
-
 TEMPLATE = """compiler:
   target: exe
   compiler_style: gcc
@@ -497,9 +496,12 @@ def print_report(statuses: list[dict], settings: dict) -> None:
 			print(COLS.FG_LIGHT_RED, "    err", COLS.RESET, ":\n", item["errors"], sep="")
 
 
-def compile_and_command(compilation_targets: list[str], settings: dict, link_only: bool) -> None:
+def compile_and_command(compilation_targets: list[str], settings: dict, link_only: bool, new_hashes: dict, hash_path: str) -> None:
 	"""
 	calls the compilation and printings in the correct order
+
+	right after the compilation the hashes are saved, without the ones of the files that failed,
+	so the objects that have been rebuilt are never described by an old hash
 	"""
 
 	# --- Compiling ---
@@ -520,10 +522,16 @@ def compile_and_command(compilation_targets: list[str], settings: dict, link_onl
 		print_report(compilations, settings)
 
 		compilation_failed: bool = False
+		failed_sources: set[str] = set()
 
 		for item in compilations:
 			if item["result"] == COMPILATION_STATUS_FAILED: # Failure
 				compilation_failed = True
+				failed_sources.add(item["source"])
+
+		# the objects of the files that compiled are up to date, the failed files must stay "modified"
+		# (without a hash they are compiled again, even if their content goes back to the old one)
+		save_new_hashes({key: value for key, value in new_hashes.items() if key not in failed_sources}, hash_path)
 
 		# all compilations done, linking
 		if compilation_failed:
@@ -897,7 +905,7 @@ def recalculate_old_hashes(old_hashes: dict, new_hashes: dict) -> None:
 	Calculate the hashes for all the source files
 	"""
 
-	for file in old_hashes: # loop trough every file of each directory
+	for file in old_hashes:
 		new_hashes[file] = get_hash_of_file(file)
 
 
@@ -976,10 +984,19 @@ def get_to_compile(source_files: list[str], old_hashes: dict, new_hashes: dict, 
 	return to_compile
 
 
-def normalize(name: str) -> str:
-	unds = name.replace("_", "__")
-	splits = unds.split("/")
-	return "_".join(splits)
+def object_path(obj_dir: str, file: tuple[str, str, str], object_extension: str) -> str:
+	"""
+	Return a unique name for the given file by replacing all `/` with `_` and adding a small hash at the end of it.
+	of a source. The obect files are named from the directory they reside in (src/net/work.c -> src_net_work.c.<hash>.o).
+	`_` is a legal character in file names (src/net_work.c gives the same name), so a short hash
+	of the source directory is appended to keep such files apart. The readable part is cut to its last
+	150 characters (a file name is limited to 255 bytes) and a leading `.` is dropped (`../x` is not hidden).
+	"""
+
+	directory = os.path.normpath(file[0])
+	flat_name = "_".join([part for part in directory.split("/") if part not in ("", ".")] + [file[1]])[-150:].lstrip(".")
+	dir_id = hashlib.sha1(directory.encode()).hexdigest()[:8]
+	return f"{obj_dir}/{flat_name}.{file[2]}.{dir_id}.{object_extension}"
 
 
 def compile(to_compile: list[tuple[str, str, str]], settings: dict, compilations: list[dict]) -> None:
@@ -995,11 +1012,13 @@ def compile(to_compile: list[tuple[str, str, str]], settings: dict, compilations
 	colors = oargs["force_colors"] if settings[SETTING_PRINTING][SETTING_COLORS] else oargs["no_colors"]
 
 	for file in to_compile:
-		command = f'{cexe} {colors} {cargs} {includes} {oargs["compile_only"]} {oargs["output_compiler"]} {obj_dir}/{normalize(file[0] + "/" + file[1])}.{file[2]}.{oargs["object_extension"]} {file[0]}/{file[1]}.{file[2]}'
+		obj_path = object_path(obj_dir, file, oargs["object_extension"])
+		command = f'{cexe} {colors} {cargs} {includes} {oargs["compile_only"]} {oargs["output_compiler"]} {obj_path} {file[0]}/{file[1]}.{file[2]}'
 
 		result = {
 		 "result": COMPILATION_STATUS_COMPILING,
 		 "name": f"{file[1]}.{file[2]}",
+		 "source": f"{file[0]}/{file[1]}.{file[2]}", # same key used in files_hash
 		 "output": "",
 		 "errors": "",
 		 "command": command
@@ -1053,7 +1072,7 @@ def link(settings: dict, status: dict) -> None:
 		if file[2] not in SOURCE_FILES_EXTENSIONS:
 			continue
 
-		command += f' {obj_dir}/{normalize(file[0] + "/" + file[1])}.{file[2]}.{oargs["object_extension"]}'
+		command += " " + object_path(obj_dir, file, oargs["object_extension"])
 
 	if settings[SETTING_TARGET] in STATIC_TARGETS:
 		command += libnames
@@ -1380,7 +1399,7 @@ def main():
 		os.makedirs(settings[SETTING_OBJECTS_PATH])
 
 	# manages compilation and printing
-	compile_and_command(to_compile, settings, link_only)
+	compile_and_command(to_compile, settings, link_only, new_hashes, hash_path)
 
 	if settings[SETTING_SCRIPTS]["post"] != "":
 		print("\n", COLS.FG_GREEN, " --- Post Script ---", COLS.RESET)
