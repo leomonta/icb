@@ -681,7 +681,46 @@ def cmd(command: str) -> [subprocess.Popen, str, str]:
 	Executes the given shell command and returns the Popen stream, stdout and stderr
 	"""
 
-	stream = subprocess.Popen(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True, shell=True)
+	fragments = []
+
+	was_space = command[0].isspace()
+	quotation = None
+	frag_start = 0
+	for i in range(len(command)):
+		val = command[i]
+		is_space = val.isspace()
+
+		if val == "'" or val == '"':
+			if quotation is None:
+				quotation = val[0]
+				continue
+			elif quotation == val[0]:
+				quotation = None
+				was_space = False
+				continue
+
+		if quotation is not None:
+			continue
+
+		if was_space and not is_space:
+			frag_start = i
+
+		if not was_space and is_space:
+			fragments.append(command[frag_start: i])
+			frag_start = i + 1
+
+		was_space = is_space
+
+	if quotation is not None:
+		return subprocess.CompletedProcess(command, 127), "", f"Unterminated quote in the command: {command}"
+
+	if not was_space:
+		fragments.append(command[frag_start:])
+
+	try:
+		stream = subprocess.Popen(fragments, stderr=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True)
+	except (OSError, ValueError):
+		return subprocess.CompletedProcess(command, 127), "", ""
 
 	out, err = stream.communicate() # execute the command and get the result
 
