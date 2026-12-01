@@ -37,7 +37,8 @@ import shutil               # remove a directory tree
 import hashlib              # for calculating hashes
 import threading            # for threading, duh
 import time                 # time.sleep
-import sys                  # for arguments parsing
+import sys                  # for the arguments and the exit codes
+import argparse             # for parsing the command line arguments
 import copy                 # for deep copy
 from typing import Callable # for callable
 
@@ -65,31 +66,7 @@ default:
 
 """
 
-HELP = """Usage: icb [-p PROFILE] [OPTION]
-   or: icb [--gen | -e | --help | -h]
-
-General options:
-
-  -a                    rebuild the entire project
-  -p <profile-name>     utilize the given profile specifies in the config file
-  -e                    do not compile and export the `icb.yaml` as a Makefile
-      --gen             writes in the current directory an empty `icb.yaml` file
-  -n <num-of-threads>   number of parallel threads to execute at the same time, default 12, -1 for as many as compilation units
-  -h, --help            print this screen
-      --clean           clean the contents of the temp dir for the given profile, if no profile was specified, remove the entire directory
-
-Printing options:
-
-  --skip-empty-reports  do not show reports that are empty
-  --skip-warn-reports   do not show reports that contain only warnings
-  --skip-all-reports    do not show reports
-
-  --skip-progress       do not show the animations for compiling units
-  --skip-statuses       do not show any status for compiling / done / failed compilations
-
-  --no-colors           do not use colors for the output, same for compiler reports
-
-Notes:
+NOTES = """notes:
 
   Any change in the config file (`icb.yaml`) triggers a full rebuild of the profile being built.
 """
@@ -631,28 +608,6 @@ def compile_and_command(compilation_targets: list[str], settings: dict, link_onl
 		sys.exit(3)
 
 
-def parse_profile_name(args: list[str]) -> str | None:
-	try:
-		return args[args.index("-p") + 1]
-	except IndexError:
-		# default profile
-		return None
-	except ValueError:
-		# default profile
-		return None
-
-
-def parse_num_threads(args: list[str]) -> int:
-	try:
-		return int(args[args.index("-n") + 1])
-	except ValueError:
-		# default amount
-		return 12
-	except IndexError:
-		# default amount
-		return 12
-
-
 def parse_file_path(filename: str) -> tuple[str, str, str] | None:
 	"""
 	Given a filename it returns its path, filename and extension
@@ -774,7 +729,7 @@ def get_includes(file: str, full_args: str) -> list[str]:
 	# org_path: str = parse_file_path(file)[0]
 
 	# TODO: Think about the MSVC children
-	stream, out, err = cmd(f"cpp -MM {full_args} {file}")
+	stream, out, err = cmd(f"gcc -MM {full_args} {file}")
 
 	# long live functional programming innit
 	founds = list(filter(lambda x: x != "\\", out.split()[2:]))
@@ -832,7 +787,11 @@ def parse_config_file(profile: str) -> dict[str, any]:
 
 	settings[SETTING_TYPE] = get_value(compiler_settings, "compiler_style", DEFAULT_COMPILER)
 
-	settings[SETTING_TARGET] = get_value(compiler_settings, "target", DEFAULT_COMPILATION_TARGET)
+	settings[SETTING_TARGET] = get_value(compiler_settings, "target", DEFAULT_COMPILATION_TARGET).lower()
+
+	if settings[SETTING_TARGET] not in STATIC_TARGETS and settings[SETTING_TARGET] not in LIBRARY_TARGETS:
+		print(f"{COLS.FG_RED}Unknown target \"{settings[SETTING_TARGET]}\". Exiting{COLS.RESET}")
+		exit(4)
 
 	# 0 gcc / clang
 	# 1 msvc
@@ -1150,12 +1109,10 @@ def link(settings: dict, status: dict) -> None:
 	output_linker = oargs["output_linker"]
 
 	if settings[SETTING_TARGET] in LIBRARY_TARGETS:
-		lib_paths = f"-l \"{lib_paths} {libnames}\""
-		command = f'{lexe} {largs} {epn} {lib_paths}'
-	elif settings[SETTING_TARGET] not in STATIC_TARGETS:
-		lib_paths = resolve_libs(settings[SETTING_LIBRARIES_PATHS], settings[SETTING_LIBRARIES_NAMES])
-		command = f'{lexe} {largs} {epn} {lib_paths}'
-	else:
+		if os.path.exists(epn):
+			os.remove(epn)
+		command = f'{lexe} {largs} {epn}'
+	elif settings[SETTING_TARGET] in STATIC_TARGETS:
 		command = f'{lexe} {largs} {output_linker} {epn} {lib_paths}'
 
 	for name in settings[SETTING_SOURCE_FILES]:
@@ -1352,30 +1309,78 @@ def join_arg_list(arr: list, joiner: str) -> str:
 	return res
 
 
-def get_contiguous_arg(args: dict, arg: str) -> None:
-	try:
-		index = args.index(arg)
-		int(args[index + 1])
+class ArgumentParser(argparse.ArgumentParser):
+	"""
+	It exits with 1, 2 is the exit code of a failed compilation
+	"""
 
+	def __init__(self, *args, **kwargs):
+		super().__init__(*args, **kwargs)
+		self.color = False
+
+	def error(self, message: str):
+		self.print_usage(sys.stderr)
+		print(f"{COLS.FG_RED}{message} Exiting{COLS.RESET}", file=sys.stderr)
+		exit(1)
+
+
+def threads_number(value: str) -> int:
+	"""
+	Type of the `-n` argument: -1 (as many threads as compilation units) or a number greater than 0
+	"""
+
+	try:
+		number = int(value)
 	except ValueError:
-		# default amount
-		return 12
-	except IndexError:
-		# default amount
-		return 12
+		raise argparse.ArgumentTypeError(f"invalid number of threads \"{value}\"")
+
+	if number == 0 or number < -1:
+		raise argparse.ArgumentTypeError(f"the number of threads must be -1 or greater than 0, not {number}")
+
+	return number
+
+
+def parse_arguments(args: list[str]) -> argparse.Namespace:
+	"""
+	Parses the command line arguments, exits if they are not valid
+	"""
+
+	parser = ArgumentParser(prog="icb", usage="%(prog)s [-p PROFILE] [OPTION]\n   or: %(prog)s [--gen | -e | --help | -h]", formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False, add_help=False, epilog=NOTES)
+
+	general = parser.add_argument_group("general options")
+	general.add_argument("-a", dest="compile_all", action="store_true", help="rebuild the entire project")
+	general.add_argument("-p", dest="profile", metavar="<profile-name>", help="utilize the given profile specifies in the config file")
+	general.add_argument("-n", dest="threads", metavar="<num-of-threads>", type=threads_number, help="number of parallel threads to execute at the same time, default 12, -1 for as many as compilation units")
+	general.add_argument("-h", "--help", action="help", help="print this screen")
+
+	# one of these at a time, they are the whole run
+	actions = general.add_mutually_exclusive_group()
+	actions.add_argument("-e", dest="export", action="store_true", help="do not compile and export the `icb.yaml` as a Makefile")
+	actions.add_argument("--gen", action="store_true", help="writes in the current directory an empty `icb.yaml` file")
+	actions.add_argument("--clean", action="store_true", help="clean the contents of the temp dir for the given profile, if no profile was specified, remove the entire directory")
+
+	printing = parser.add_argument_group("printing options")
+	printing.add_argument("--skip-empty-reports", dest="skip_reports", action="store_const", const="empty", help="do not show reports that are empty")
+	printing.add_argument("--skip-warn-reports", dest="skip_reports", action="store_const", const="warn", help="do not show reports that contain only warnings")
+	printing.add_argument("--skip-all-reports", dest="skip_reports", action="store_const", const="all", help="do not show reports")
+	printing.add_argument("--skip-progress", dest="skip_progress", action="store_const", const="progress", help="do not show the animations for compiling units")
+	printing.add_argument("--skip-statuses", dest="skip_progress", action="store_const", const="statuses", help="do not show any status for compiling / done / failed compilations")
+	printing.add_argument("--no-colors", action="store_true", help="do not use colors for the output, same for compiler reports")
+
+	return parser.parse_args(args)
 
 
 def main():
 
-	args = sys.argv[1:]
+	args = parse_arguments(sys.argv[1:])
 
 	# makefile option
-	if "-e" in args:
+	if args.export:
 		create_makefile()
 		exit(0)
 
 	# generate an empty profile
-	if "--gen" in args:
+	if args.gen:
 		try:
 			with open(CONFIG_FILENAME, "x") as f:
 				f.write(TEMPLATE)
@@ -1384,75 +1389,34 @@ def main():
 			exit(1)
 		exit(0)
 
-	if "--help" in args or "-h" in args:
-		print(HELP)
-		exit(0)
-
-	# this returns anythin after the -p, is the switch is not set return None
-	compilation_profile = parse_profile_name(args)
+	# None if the switch is not set
+	compilation_profile = args.profile
 
 	# settings is garanteted to have all of the necessary values
 	# this also changes the directory to the specified project dir
 	settings = parse_config_file(compilation_profile)
 
-	# need to remove it else the next for loop will see it and recognize it
-	if "-p" in args:
-		indx = args.index("-p")
-		# be mindfull of the order
-		args.pop(indx + 1)
-		args.pop(indx)
+	if args.threads is not None:
+		# -1 is as many threads as compilation units
+		if args.threads != -1:
+			settings[SETTING_SEMAPHORE] = threading.Semaphore(args.threads)
+		else:
+			settings[SETTING_SEMAPHORE] = threading.Semaphore(12)
 
-	compile_all = False
+	# printing options
+	if args.skip_reports is not None:
+		settings[SETTING_PRINTING][SETTING_SKIP_REPORTS] = args.skip_reports
 
-	for arg in args:
+	if args.skip_progress is not None:
+		settings[SETTING_PRINTING][SETTING_SKIP_PROGRESS] = args.skip_progress
 
-		if "-n" == arg:
-			settings[SETTING_SEMAPHORE] = threading.Semaphore(parse_num_threads(sys.argv))
-			indx = args.index("-n")
-			# be mindfull of the order
-			args.pop(indx + 1)
-			args.pop(indx)
-			continue
+	if args.no_colors:
+		COLS.erase_all()
+		settings[SETTING_PRINTING][SETTING_COLORS] = False
 
-		if "-a" == arg:
-			compile_all = True
-			continue
-
-		if "--clean" == arg:
-			clean_temp_dir(compilation_profile, settings[SETTING_OBJECTS_PATH])
-			exit(0)
-
-		# printing options
-
-		if "--skip-empty-reports" == arg:
-			settings[SETTING_PRINTING][SETTING_SKIP_REPORTS] = "empty"
-			continue
-
-		if "--skip-warn-reports" == arg:
-			settings[SETTING_PRINTING][SETTING_SKIP_REPORTS] = "warn"
-			continue
-
-		if "--skip-all-reports" == arg:
-			settings[SETTING_PRINTING][SETTING_SKIP_REPORTS] = "all"
-			continue
-
-		if "--skip-progress" == arg:
-			settings[SETTING_PRINTING][SETTING_SKIP_PROGRESS] = "progress"
-			continue
-
-		if "--skip-statuses" == arg:
-			settings[SETTING_PRINTING][SETTING_SKIP_PROGRESS] = "statuses"
-			continue
-
-		if "--no-colors" == arg:
-			COLS.erase_all()
-			settings[SETTING_PRINTING][SETTING_COLORS] = False
-			continue
-
-		# unknown switches, error
-		print(f"{COLS.FG_RED}Unknown argument \"{arg}\" Exiting{COLS.RESET}")
-		print(HELP)
-		exit(1)
+	if args.clean:
+		clean_temp_dir(compilation_profile, settings[SETTING_OBJECTS_PATH])
+		exit(0)
 
 	if settings[SETTING_SCRIPTS]["pre"] != "":
 		print(COLS.FG_GREEN, " --- Pre Script ---", COLS.RESET)
@@ -1470,7 +1434,7 @@ def main():
 	old_hashes: dict = {}
 
 	# by not loading old hashes, all of the files results new
-	if not compile_all:
+	if not args.compile_all:
 		# load old hashes
 		old_hashes = load_old_hashes(hash_path)
 
