@@ -199,7 +199,7 @@ printing options
 
 ```yaml
 compiler:
-  compiler_style: <what kind of compiler is being used (gcc, clang, msvc, rustc)>
+  compiler_style: <what kind of compiler is being used (gcc, clang, rustc)>
   compiler_exe: <path to the compiler executable>
   linker_exe: <path to the linker executable>
 

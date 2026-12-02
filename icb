@@ -32,6 +32,7 @@
 # FIXME: the makefile prevent make from detecting if the source files have been modified
 
 import subprocess           # execute command on the cmd / bash / whatever
+import shlex                # split a command into its arguments
 import os                   # get directories file names
 import shutil               # remove a directory tree
 import hashlib              # for calculating hashes
@@ -93,28 +94,17 @@ SPINNERS: list[str] = ["|", "/", "-", "\\"]
 
 SOURCE_FILES_EXTENSIONS: list[str] = ["c", "cpp", "cxx", "c++", "cc", "C", "s", "S"]
 
-COMPILER_SPECIFIC_ARGS: list[dict[str, str]] = [
- {
-  "compile_only": "-c",
-  "output_compiler": "-o ",
-  "output_linker": "-o ",
-  "object_extension": "o",
-  "include_path": "-I",
-  "library_path": "-L",
-  "library_name": "-l",
-  "force_colors": "-fdiagnostics-color=always",
-  "no_colors": "-fdiagnostics-color=never",
- }, {
-  "compile_only": "/c",
-  "output_compiler": "/Fo",
-  "output_linker": "/OUT:",
-  "object_extension": "obj",
-  "include_path": "/I",
-  "library_path": "/LIBPATH:",
-  "library_name": "",
-  "force_colors": "",
- }
-]
+COMPILER_SPECIFIC_ARGS: dict[str, str] = {
+ "compile_only": "-c",
+ "output_compiler": "-o ",
+ "output_linker": "-o ",
+ "object_extension": "o",
+ "include_path": "-I",
+ "library_path": "-L",
+ "library_name": "-l",
+ "force_colors": "-fdiagnostics-color=always",
+ "no_colors": "-fdiagnostics-color=never",
+}
 
 COMPILATION_STATUS_COMPILING = 0
 COMPILATION_STATUS_DONE = 1
@@ -643,44 +633,18 @@ def parse_file_path(filename: str) -> tuple[str, str, str] | None:
 
 def cmd(command: str) -> [subprocess.Popen, str, str]:
 	"""
-	Executes the given shell command and returns the Popen stream, stdout and stderr
+	Executes the given command, without a shell, and returns the Popen stream, stdout and stderr
+	The command is split into arguments the way a POSIX shell does (`shlex`): blanks separate the arguments,
+	quotes group characters and are removed, a backslash escapes the next character
 	"""
 
-	fragments = []
+	try:
+		fragments = shlex.split(command)
+	except ValueError as e: # unterminated quote or escape
+		return subprocess.CompletedProcess(command, 127), "", f"Invalid command ({e}): {command}"
 
-	was_space = command[0].isspace()
-	quotation = None
-	frag_start = 0
-	for i in range(len(command)):
-		val = command[i]
-		is_space = val.isspace()
-
-		if val == "'" or val == '"':
-			if quotation is None:
-				quotation = val[0]
-				continue
-			elif quotation == val[0]:
-				quotation = None
-				was_space = False
-				continue
-
-		if quotation is not None:
-			continue
-
-		if was_space and not is_space:
-			frag_start = i
-
-		if not was_space and is_space:
-			fragments.append(command[frag_start: i])
-			frag_start = i + 1
-
-		was_space = is_space
-
-	if quotation is not None:
-		return subprocess.CompletedProcess(command, 127), "", f"Unterminated quote in the command: {command}"
-
-	if not was_space:
-		fragments.append(command[frag_start:])
+	if not fragments:
+		return subprocess.CompletedProcess(command, 127), "", f"Empty command: {command!r}"
 
 	try:
 		stream = subprocess.Popen(fragments, stderr=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", errors='ignore')
@@ -733,7 +697,6 @@ def get_includes(file: str, full_args: str) -> list[str] | None:
 
 	founds: list[str] = []
 
-	# TODO: Think about the MSVC children
 	stream, out, err = cmd(f"gcc -MM {full_args} {file}")
 
 	if stream.returncode != 0:
@@ -759,7 +722,7 @@ def parse_config_file(profile: str) -> dict[str, any]:
 	 "linker": "gcc",
 	 "cargs": "",                          # compiler and linker args
 	 "largs": "",
-	 "specifics": {},                      # output, includes, filenames swithces (/fo -o) for msvc, clang, and gcc
+	 "specifics": {},                      # output, includes, filenames swithces (-o -I -L -l) for clang and gcc
 	 "exe_path_name": "",                  # path and name of the final executable
 	 "project_path": "",                   # base directory of the project
 	 "includes": "",                       # the string composed by the path of the includes -> "-i./include -i./ext/include -i..."
@@ -785,7 +748,7 @@ def parse_config_file(profile: str) -> dict[str, any]:
 
 	# --- Compiler settings ---
 	# get the compiler executable (gcc, g++, clang, rustc, etc)
-	# and the linker executable, plus the type (needed for cli args)
+	# and the linker executable
 
 	compiler_settings = get_value(config_file, "compiler")
 
@@ -799,18 +762,8 @@ def parse_config_file(profile: str) -> dict[str, any]:
 		print(f"{COLS.FG_RED}Unknown target \"{settings[SETTING_TARGET]}\". Exiting{COLS.RESET}")
 		exit(4)
 
-	# 0 gcc / clang
-	# 1 msvc
-	compiler_type: int = 0
-
-	if settings[SETTING_TYPE] == "gcc":
-		compiler_type = 0
-	elif settings[SETTING_TYPE] == "clang":
-		compiler_type = 0
-	elif settings[SETTING_TYPE] == "msvc":
-		compiler_type = 1
-
-	settings[SETTING_SPECIFICS] = COMPILER_SPECIFIC_ARGS[compiler_type]
+	# only gcc like compilers (gcc, clang) are supported for now
+	settings[SETTING_SPECIFICS] = COMPILER_SPECIFIC_ARGS
 
 	# if no linker is specified use the compiler executable
 	settings[SETTING_LINKER] = get_value(compiler_settings, "linker_exe", settings[SETTING_COMPILER])
