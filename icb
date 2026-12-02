@@ -135,6 +135,7 @@ SETTING_SPECIFICS = "specifics"
 SETTING_EXE_PATH_NAME = "exe_path_name"
 SETTING_PROJECT_PATH = "project_path"
 SETTING_INCLUDES = "includes"
+SETTING_SOURCES = "sources"
 SETTING_OBJECTS_PATH = "objects_path"
 SETTING_SOURCE_FILES = "source_files"
 SETTING_PROFILE = "profile"
@@ -243,7 +244,7 @@ class ConfigError(Exception):
 
 def load_yaml(lines: list[str]) -> dict[str, any]:
 	"""
-	Load the given yaml lines as a dict, raises `ConfigError` if they are not valid
+	Load the given yaml lines as a dict, exits with code 1 if the config file is invalid
 	"""
 	res, _ = load_yaml_recursive(lines, 0, -1)
 	return res
@@ -288,7 +289,8 @@ def get_yaml_array(lines: list[str], line_num: int, start_index: int, key_indent
 
 		# if a line, other than the starting one, has a smaller indentation it has to be the closing ]. else that's an error
 		if num > line_num and line.strip() != "" and get_indentation(line) <= key_indent and not line.lstrip().startswith("]"):
-			raise ConfigError(f"line {num + 1}: the list opened at line {line_num + 1} is not closed")
+			print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {num + 1}: the list opened at line {line_num + 1} is not closed")
+			exit(1)
 
 		while col < len(line):
 			char = line[col]
@@ -303,7 +305,8 @@ def get_yaml_array(lines: list[str], line_num: int, start_index: int, key_indent
 				if depth == 0: # array end
 					after = line[col:].strip()
 					if after != "":
-						raise ConfigError(f"line {num + 1}: unexpected \"{after}\" after the closing \"]\"")
+						print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {num + 1}: unexpected '{after}' after the closing ']'")
+						exit(1)
 					elem = " ".join(elem.split())
 					if elem != "":
 						elems.append(elem)
@@ -322,7 +325,8 @@ def get_yaml_array(lines: list[str], line_num: int, start_index: int, key_indent
 		num += 1
 		col = 0
 
-	raise ConfigError(f"line {line_num + 1}: the list is never closed")
+	print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: the list is never closed")
+	exit(1)
 
 
 def load_yaml_recursive(lines: list[str], line_num: int, prev_indent: int) -> tuple[dict[str, any], int]:
@@ -351,21 +355,26 @@ def load_yaml_recursive(lines: list[str], line_num: int, prev_indent: int) -> tu
 		if section_indent == -1:
 			section_indent = curr_indent
 		elif curr_indent > section_indent:
-			raise ConfigError(f"line {line_num + 1}: unexpected indentation")
+			print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: unexpected indentation")
+			exit(1)
 		elif curr_indent < section_indent:
-			raise ConfigError(f"line {line_num + 1}: the indentation does not match any section")
+			print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: the indentation does not match any section")
+			exit(1)
 
 		colon = line.find(":")
 		if colon == -1:
-			raise ConfigError(f"line {line_num + 1}: expected \"key: value\", found \"{line.strip()}\"")
+			print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: expected 'key: value', found '{line.strip()}'")
+			exit(1)
 
 		key = line[:colon].strip()
 		value = line[colon + 1:].strip()
 
 		if key == "":
-			raise ConfigError(f"line {line_num + 1}: the key is empty")
+			print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: the key is empty")
+			exit(1)
 		if key in res:
-			raise ConfigError(f"line {line_num + 1}: the key \"{key}\" is already defined in this section")
+			print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: the key '{key}' is already defined in this section")
+			exit(1)
 
 		if value.startswith("["):
 			res[key], line_num = get_yaml_array(lines, line_num, line.find("[", colon), curr_indent)
@@ -420,7 +429,8 @@ def get_array(d: any, key: str, val: list) -> list:
 		return val
 
 	if isinstance(v, dict):
-		raise ConfigError(f"\"{key}\" must be a list, found a section")
+		print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} '{key}' must be a list, found a section")
+		exit(1)
 	if isinstance(v, str):
 		return val if v.strip() == "" else [v]
 	return v
@@ -673,7 +683,7 @@ def cmd(command: str) -> [subprocess.Popen, str, str]:
 		fragments.append(command[frag_start:])
 
 	try:
-		stream = subprocess.Popen(fragments, stderr=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True)
+		stream = subprocess.Popen(fragments, stderr=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
 	except (OSError, ValueError):
 		return subprocess.CompletedProcess(command, 127), "", ""
 
@@ -691,17 +701,17 @@ def exe_command(command: str, status: dict, sem: threading.Semaphore) -> int:
 
 	stream, out, err = cmd(command)
 
-	ret = COMPILATION_STATUS_DONE
+	status["result"] = COMPILATION_STATUS_DONE
 	if stream.returncode != 0: # the actual program return code, 0 is ok
-		ret = COMPILATION_STATUS_FAILED
+		status["result"] = COMPILATION_STATUS_FAILED
 
 	status["output"] = out
 	status["errors"] = err
-	status["result"] = ret
+	status["retcode"] = stream.returncode
 
 	sem.release()
 
-	return ret
+	return status["result"]
 
 
 def multi_thread(func: Callable, ret: list, sem: threading.Semaphore, args: tuple):
@@ -731,11 +741,12 @@ def get_includes(file: str, full_args: str) -> list[str]:
 	# TODO: Think about the MSVC children
 	stream, out, err = cmd(f"gcc -MM {full_args} {file}")
 
-	# long live functional programming innit
-	founds = list(filter(lambda x: x != "\\", out.split()[2:]))
-
 	if err.strip() != "":
 		print(f"{COLS.FG_RED}[PRE PROCESSOR ERROR]{COLS.RESET} {err}")
+		exit(1)
+
+	# long live functional programming innit
+	founds = list(filter(lambda x: x != "\\", out.split()[2:]))
 
 	return founds
 
@@ -831,17 +842,7 @@ def parse_config_file(profile: str) -> dict[str, any]:
 
 	os.makedirs(os.path.dirname(settings[SETTING_EXE_PATH_NAME]) or ".", exist_ok=True)
 
-	targets: list[str] = []
-
-	for sdir in get_array(directories_settings, "source_dirs", ["src"]):
-		if not os.path.isdir(sdir):
-			print(COLS.FG_YELLOW, f"[WARNING]{COLS.RESET} Source directory \"{sdir}\" not found")
-		for path, subdirs, files in os.walk(sdir):
-			for name in files:
-				targets.append(f"{path}/{name}")
-
-	settings[SETTING_SOURCE_FILES] = targets
-
+	settings[SETTING_SOURCES] = get_array(directories_settings, "source_dirs", ["src"])
 	#
 	# ---- Incudes ----
 	#
@@ -944,8 +945,8 @@ def get_hash_of_file(file: str) -> str:
 		# sha1 hash calculation
 		with open(file, "rb") as f:
 			sha1.update(f.read())
-	except FileNotFoundError:
-		pass
+	except OSError:
+		return ""
 
 	return sha1.hexdigest() # create the new hash
 
@@ -1067,6 +1068,7 @@ def compile(to_compile: list[tuple[str, str, str]], settings: dict, compilations
 
 		result = {
 		 "result": COMPILATION_STATUS_COMPILING,
+		 "retcode": 0,
 		 "name": f"{file[1]}.{file[2]}",
 		 "source": f"{file[0]}/{file[1]}.{file[2]}", # same key used in files_hash
 		 "output": "",
@@ -1130,7 +1132,7 @@ def link(settings: dict, status: dict) -> None:
 	threading.Thread(target=exe_command, args=(command, status, settings[SETTING_SEMAPHORE])).start()
 
 
-def exe_script(name: str, settings: dict):
+def exe_script(name: str, settings: dict) -> int:
 	"""
 	Executes the script in a different thread and prints its status
 	"""
@@ -1138,15 +1140,17 @@ def exe_script(name: str, settings: dict):
 	nm = settings[SETTING_SCRIPTS][name]
 	result = {
 	 "result": COMPILATION_STATUS_COMPILING,
+	 "retcode": 0,
 	 "name": nm,
 	 "output": "",
 	 "errors": "",
 	 "command": nm
 	}
-	threading.Thread(target=exe_command, args=(f'./{nm} {settings[SETTING_PROFILE]}', result, settings[SETTING_SEMAPHORE])).start()
+	threading.Thread(target=exe_command, args=(f'{os.path.abspath(nm)} {settings[SETTING_PROFILE]}', result, settings[SETTING_SEMAPHORE])).start()
 	print_progress([result], settings)
 	print("")
 	print_report([result], settings)
+	return result["retcode"]
 
 
 def get_all_profiles_names() -> list[str]:
@@ -1332,10 +1336,12 @@ def threads_number(value: str) -> int:
 	try:
 		number = int(value)
 	except ValueError:
-		raise argparse.ArgumentTypeError(f"invalid number of threads \"{value}\"")
+		print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} Invalid number of threads '{value}'")
+		exit(1)
 
-	if number == 0 or number < -1:
-		raise argparse.ArgumentTypeError(f"the number of threads must be -1 or greater than 0, not {number}")
+	if number <= 0:
+		print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} The number of threads must be grater than 0, not '{value}'")
+		exit(1)
 
 	return number
 
@@ -1350,7 +1356,7 @@ def parse_arguments(args: list[str]) -> argparse.Namespace:
 	general = parser.add_argument_group("general options")
 	general.add_argument("-a", dest="compile_all", action="store_true", help="rebuild the entire project")
 	general.add_argument("-p", dest="profile", metavar="<profile-name>", help="utilize the given profile specifies in the config file")
-	general.add_argument("-n", dest="threads", metavar="<num-of-threads>", type=threads_number, help="number of parallel threads to execute at the same time, default 12, -1 for as many as compilation units")
+	general.add_argument("-n", dest="threads", metavar="<num-of-threads>", type=threads_number, help="number of parallel threads to execute at the same time, default 12")
 	general.add_argument("-h", "--help", action="help", help="print this screen")
 
 	# one of these at a time, they are the whole run
@@ -1368,6 +1374,19 @@ def parse_arguments(args: list[str]) -> argparse.Namespace:
 	printing.add_argument("--no-colors", action="store_true", help="do not use colors for the output, same for compiler reports")
 
 	return parser.parse_args(args)
+
+
+def enumerate_source_files(source_dirs: list[str]) -> list[str]:
+	targets: list[str] = []
+
+	for sdir in source_dirs:
+		if not os.path.isdir(sdir):
+			print(COLS.FG_YELLOW, f"[WARNING]{COLS.RESET} Source directory \"{sdir}\" not found")
+		for path, subdirs, files in os.walk(sdir):
+			for name in files:
+				targets.append(f"{path}/{name}")
+
+	return targets
 
 
 def main():
@@ -1398,7 +1417,7 @@ def main():
 
 	if args.threads is not None:
 		# -1 is as many threads as compilation units
-		if args.threads != -1:
+		if args.threads > 0:
 			settings[SETTING_SEMAPHORE] = threading.Semaphore(args.threads)
 		else:
 			settings[SETTING_SEMAPHORE] = threading.Semaphore(12)
@@ -1420,7 +1439,12 @@ def main():
 
 	if settings[SETTING_SCRIPTS]["pre"] != "":
 		print(COLS.FG_GREEN, " --- Pre Script ---", COLS.RESET)
-		exe_script("pre", settings)
+		ret = exe_script("pre", settings)
+		if ret != 0:
+			print(f"{COLS.FG_RED}Error in the 'pre script', Aborting{COLS.RESET}")
+			exit(6)
+
+	settings[SETTING_SOURCE_FILES] = enumerate_source_files(settings[SETTING_SOURCES])
 
 	if not settings[SETTING_SOURCE_FILES]:
 		print(f"{COLS.FG_RED}No source files found, check \"source_dirs\" in \"{CONFIG_FILENAME}\" Exiting{COLS.RESET}")
@@ -1462,7 +1486,10 @@ def main():
 
 	if settings[SETTING_SCRIPTS]["post"] != "":
 		print("\n", COLS.FG_GREEN, " --- Post Script ---", COLS.RESET)
-		exe_script("post", settings)
+		ret = exe_script("post", settings)
+		if ret != 0:
+			print(f"{COLS.FG_RED}Error in the 'post script', Aborting{COLS.RESET}")
+			exit(6)
 
 	save_new_hashes(new_hashes, hash_path)
 
