@@ -585,7 +585,7 @@ def compile_and_command(compilation_targets: list[str], settings: dict, link_onl
 
 		# all compilations done, linking
 		if compilation_failed:
-			print(f"\n{COLS.FG_RED} --- Linking skipped due to errors in compilation process! ---")
+			print(f"\n{COLS.FG_RED} --- Linking skipped due to errors in compilation process! ---{COLS.RESET}")
 			sys.exit(2)
 
 		# cleaning prev compilation data
@@ -614,7 +614,7 @@ def compile_and_command(compilation_targets: list[str], settings: dict, link_onl
 	print_report([link_status], settings)
 
 	if link_status["result"] == COMPILATION_STATUS_FAILED:
-		print(f"\n{COLS.FG_RED} --- Errors in linking process! ---")
+		print(f"\n{COLS.FG_RED} --- Errors in linking process! ---{COLS.RESET}")
 		sys.exit(3)
 
 
@@ -683,7 +683,7 @@ def cmd(command: str) -> [subprocess.Popen, str, str]:
 		fragments.append(command[frag_start:])
 
 	try:
-		stream = subprocess.Popen(fragments, stderr=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
+		stream = subprocess.Popen(fragments, stderr=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", errors='ignore')
 	except (OSError, ValueError):
 		return subprocess.CompletedProcess(command, 127), "", ""
 
@@ -725,25 +725,20 @@ def multi_thread(func: Callable, ret: list, sem: threading.Semaphore, args: tupl
 
 	sem.release()
 
-	ret[1] = True
 
-	return ret
-
-
-def get_includes(file: str, full_args: str) -> list[str]:
+def get_includes(file: str, full_args: str) -> list[str] | None:
 	"""
 	Returns all of the includes included, directly or indirectly, by the given file
 	"""
 
 	founds: list[str] = []
-	# org_path: str = parse_file_path(file)[0]
 
 	# TODO: Think about the MSVC children
 	stream, out, err = cmd(f"gcc -MM {full_args} {file}")
 
-	if err.strip() != "":
+	if stream.returncode != 0:
 		print(f"{COLS.FG_RED}[PRE PROCESSOR ERROR]{COLS.RESET} {err}")
-		exit(1)
+		return None
 
 	# long live functional programming innit
 	founds = list(filter(lambda x: x != "\\", out.split()[2:]))
@@ -909,7 +904,10 @@ def to_recompile(filename: str, old_hashes: dict, new_hashes: dict, full_args: s
 	"""
 
 	# get all the includes in one go, and remove any duplicate
-	all_files: list[str] = list(dict.fromkeys(get_includes(filename, full_args)))
+	includes = get_includes(filename, full_args)
+	if includes is None:
+		return filename # do compile and show the error
+	all_files: list[str] = list(dict.fromkeys(includes))
 	all_files.append(filename)
 
 	res = False
@@ -1008,24 +1006,20 @@ def get_to_compile(source_files: list[str], old_hashes: dict, new_hashes: dict, 
 	# checking which file need to be compiled
 	file: str = ""
 	rets: list = []
+	threads: list = []
 	for file in source_files: # loop trough every file of each directory
 
 		fname = parse_file_path(file)
 		if fname[2] not in SOURCE_FILES_EXTENSIONS:
 			continue
 
-		rets.append([False, False])
+		rets.append([False]) # I want the thread to modify this value but if I pass a plain value it gets copied so I have to pass an object
 
-		threading.Thread(target=multi_thread, args=(to_recompile, rets[-1], sem, (file, old_hashes, new_hashes, full_args))).start()
+		threads.append(threading.Thread(target=multi_thread, args=(to_recompile, rets[-1], sem, (file, old_hashes, new_hashes, full_args))))
+		threads[-1].start()
 
-	exit = False
-	while not exit:
-		exit = True
-
-		for i in rets:
-			if i[1] is False:
-				exit = False
-				break
+	for t in threads:
+		t.join()
 
 	for i in rets:
 		if i[0] is not False:
@@ -1111,7 +1105,7 @@ def link(settings: dict, status: dict) -> None:
 	output_linker = oargs["output_linker"]
 
 	if settings[SETTING_TARGET] in LIBRARY_TARGETS:
-		if os.path.exists(epn):
+		if os.path.exists(epn) and not os.path.isdir(epn):
 			os.remove(epn)
 		command = f'{lexe} {largs} {epn}'
 	elif settings[SETTING_TARGET] in STATIC_TARGETS:
