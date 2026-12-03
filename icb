@@ -96,8 +96,8 @@ SOURCE_FILES_EXTENSIONS: list[str] = ["c", "cpp", "cxx", "c++", "cc", "C", "s", 
 
 COMPILER_SPECIFIC_ARGS: dict[str, str] = {
  "compile_only": "-c",
- "output_compiler": "-o ",
- "output_linker": "-o ",
+ "output_compiler": "-o",
+ "output_linker": "-o",
  "object_extension": "o",
  "include_path": "-I",
  "library_path": "-L",
@@ -523,7 +523,7 @@ def print_report(statuses: list[dict], settings: dict) -> None:
 				# skip this report
 				continue
 
-		cmd = " ".join(item["command"].split())
+		cmd = " ".join(item["command"])
 		name = item["name"].ljust(20)[:20]
 		print(f" {name}{COLS.FG_LIGHT_BLACK} {cmd}{COLS.RESET}\n")
 
@@ -631,24 +631,17 @@ def parse_file_path(filename: str) -> tuple[str, str, str] | None:
 	return (full_directory, file_name, file_extension)
 
 
-def cmd(command: str) -> [subprocess.Popen, str, str]:
+def cmd(command: list[str]) -> [subprocess.Popen, str, str]:
 	"""
-	Executes the given command, without a shell, and returns the Popen stream, stdout and stderr
-	The command is split into arguments the way a POSIX shell does (`shlex`): blanks separate the arguments,
-	quotes group characters and are removed, a backslash escapes the next character
+	Executes the given command, and returns the Popen stream, stdout and stderr
 	"""
-
 	try:
-		fragments = shlex.split(command)
-	except ValueError as e: # unterminated quote or escape
-		return subprocess.CompletedProcess(command, 127), "", f"Invalid command ({e}): {command}"
-
-	if not fragments:
-		return subprocess.CompletedProcess(command, 127), "", f"Empty command: {command!r}"
-
-	try:
-		stream = subprocess.Popen(fragments, stderr=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", errors='ignore')
-	except (OSError, ValueError):
+		stream = subprocess.Popen(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", errors='ignore')
+	except FileNotFoundError:
+		print(f"{COLS.FG_RED}File Not Found, '{command[0]}'{COLS.RESET}")
+		return subprocess.CompletedProcess(command, 127), "", ""
+	except (OSError, ValueError) as e:
+		print(e)
 		return subprocess.CompletedProcess(command, 127), "", ""
 
 	out, err = stream.communicate() # execute the command and get the result
@@ -656,7 +649,7 @@ def cmd(command: str) -> [subprocess.Popen, str, str]:
 	return stream, out, err
 
 
-def exe_command(command: str, status: dict, sem: threading.Semaphore) -> int:
+def exe_command(command: list[str], status: dict, sem: threading.Semaphore) -> int:
 	"""
 	Execute the given command, set the ouput and return code to the correct structure for managing multithreading
 	"""
@@ -690,14 +683,14 @@ def multi_thread(func: Callable, ret: list, sem: threading.Semaphore, args: tupl
 	sem.release()
 
 
-def get_includes(file: str, full_args: str) -> list[str] | None:
+def get_includes(file: str, full_args: list[str]) -> list[str] | None:
 	"""
 	Returns all of the includes included, directly or indirectly, by the given file
 	"""
 
 	founds: list[str] = []
 
-	stream, out, err = cmd(f"gcc -MM {full_args} {file}")
+	stream, out, err = cmd(["gcc", "-MM", *full_args, file])
 
 	if stream.returncode != 0:
 		print(f"{COLS.FG_RED}[PRE PROCESSOR ERROR]{COLS.RESET} {err}")
@@ -842,13 +835,13 @@ def parse_config_file(profile: str) -> dict[str, any]:
 	# --- Compiler and Linker arguments ---
 	#
 
-	settings[SETTING_CARGS] = get_value(profile_settings, "compiler_args", default_configuration["compiler_args"])
-	settings[SETTING_LARGS] = get_value(profile_settings, "linker_args", default_configuration["linker_args"])
+	settings[SETTING_CARGS] = shlex.split(get_value(profile_settings, "compiler_args", default_configuration["compiler_args"]))
+	settings[SETTING_LARGS] = shlex.split(get_value(profile_settings, "linker_args", default_configuration["linker_args"]))
 
 	return settings
 
 
-def to_recompile(filename: str, old_hashes: dict, new_hashes: dict, full_args: str) -> bool | str:
+def to_recompile(filename: str, old_hashes: dict, new_hashes: dict, full_args: list[str]) -> bool | str:
 	"""
 	Given a filename return if it needs to be recompiled
 	A source file needs to be recompiled if it has been modified
@@ -949,7 +942,7 @@ def save_new_hashes(new_hashes: dict[str, str], directory: str) -> None:
 			f.write(new_hashes[i] + "\n")
 
 
-def get_to_compile(source_files: list[str], old_hashes: dict, new_hashes: dict, sem: threading.Semaphore, full_args: str) -> list[str]:
+def get_to_compile(source_files: list[str], old_hashes: dict, new_hashes: dict, sem: threading.Semaphore, full_args: list[str]) -> list[str]:
 	"""
 	Return a list of files and their directories that might need to be compiled
 	"""
@@ -1011,7 +1004,7 @@ def compile(to_compile: list[tuple[str, str, str]], settings: dict, compilations
 
 	for file in to_compile:
 		obj_path = object_path(obj_dir, file, oargs["object_extension"])
-		command = f'{cexe} {colors} {cargs} {includes} {oargs["compile_only"]} {oargs["output_compiler"]} {obj_path} {file[0]}/{file[1]}.{file[2]}'
+		command = [cexe, colors, *cargs, *includes, oargs["compile_only"], oargs["output_compiler"], obj_path, f'{file[0]}/{file[1]}.{file[2]}']
 
 		result = {
 		 "result": COMPILATION_STATUS_COMPILING,
@@ -1060,19 +1053,19 @@ def link(settings: dict, status: dict) -> None:
 	if settings[SETTING_TARGET] in LIBRARY_TARGETS:
 		if os.path.exists(epn) and not os.path.isdir(epn):
 			os.remove(epn)
-		command = f'{lexe} {largs} {epn}'
+		command = [lexe, *largs, epn]
 	elif settings[SETTING_TARGET] in STATIC_TARGETS:
-		command = f'{lexe} {largs} {output_linker} {epn} {lib_paths}'
+		command = [lexe, *largs, output_linker, epn, *lib_paths]
 
 	for name in settings[SETTING_SOURCE_FILES]:
 		file = parse_file_path(name)
 		if file[2] not in SOURCE_FILES_EXTENSIONS:
 			continue
 
-		command += " " + object_path(obj_dir, file, oargs["object_extension"])
+		command.append(object_path(obj_dir, file, oargs["object_extension"]))
 
 	if settings[SETTING_TARGET] in STATIC_TARGETS:
-		command += libnames
+		command.extend(libnames)
 
 	status["name"] = epn
 	status["command"] = command
@@ -1085,15 +1078,17 @@ def exe_script(name: str, settings: dict) -> int:
 	"""
 
 	nm = settings[SETTING_SCRIPTS][name]
+	full_nm = os.path.abspath(nm)
+	command = [full_nm, settings[SETTING_PROFILE]]
 	result = {
 	 "result": COMPILATION_STATUS_COMPILING,
 	 "retcode": 0,
 	 "name": nm,
 	 "output": "",
 	 "errors": "",
-	 "command": nm
+	 "command": command
 	}
-	threading.Thread(target=exe_command, args=(f'{os.path.abspath(nm)} {settings[SETTING_PROFILE]}', result, settings[SETTING_SEMAPHORE])).start()
+	threading.Thread(target=exe_command, args=(command, result, settings[SETTING_SEMAPHORE])).start()
 	print_progress([result], settings)
 	print("")
 	print_report([result], settings)
@@ -1154,7 +1149,7 @@ def create_makefile():
 	make_file += f"CC       = {generic_settings[SETTING_COMPILER]}\n"
 	make_file += f"BINNAME  = {generic_settings[SETTING_EXE_PATH_NAME]}\n"
 	make_file += f"OBJSDIR  = {generic_settings[SETTING_OBJECTS_PATH]}\n"
-	make_file += f"INCLUDES ={generic_settings[SETTING_INCLUDES]}\n"
+	make_file += f"INCLUDES = {generic_settings[SETTING_INCLUDES]}\n"
 	make_file += "PROFILE  = \n"
 	make_file += "CARGS    = \n"
 
@@ -1252,10 +1247,10 @@ def create_makefile():
 		mf.write(make_file)
 
 
-def join_arg_list(arr: list, joiner: str) -> str:
-	res = ""
+def join_arg_list(arr: list, joiner: str) -> list[str]:
+	res = []
 	for elem in arr:
-		res = res + " " + joiner + elem
+		res.append(joiner + elem)
 
 	return res
 
@@ -1414,7 +1409,7 @@ def main():
 	recalculate_old_hashes(old_hashes, new_hashes)
 	new_hashes[CONFIG_FILENAME] = get_hash_of_file(CONFIG_FILE_ABSOLUTE_PATH)
 
-	full_args = settings[SETTING_CARGS] + join_arg_list(settings[SETTING_INCLUDES], settings[SETTING_SPECIFICS]["include_path"])
+	full_args = [*settings[SETTING_CARGS], *join_arg_list(settings[SETTING_INCLUDES], settings[SETTING_SPECIFICS]["include_path"])]
 
 	# get the file needed to compile
 	to_compile = get_to_compile(settings[SETTING_SOURCE_FILES], old_hashes, new_hashes, settings[SETTING_SEMAPHORE], full_args)
