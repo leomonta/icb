@@ -109,13 +109,10 @@ COMPILATION_STATUS_COMPILING = 0
 COMPILATION_STATUS_DONE = 1
 COMPILATION_STATUS_FAILED = 2
 
-RECURSION_LIMIT = 50
-
 STATIC_TARGETS = ["static", "exe"]
 LIBRARY_TARGETS = ["library", "lib"]
 
 SETTING_TARGET = "target"
-SETTING_TYPE = "type"
 SETTING_COMPILER = "compiler"
 SETTING_LINKER = "linker"
 SETTING_CARGS = "cargs"
@@ -223,12 +220,6 @@ class COLS:
 
 PROGRRESS_PREFIXES: list[str] = ["|", "+", "-"]
 PROGRESS_STATUS: list[str] = [f"{COLS.FG_BLUE}Processing", f"{COLS.FG_GREEN}Done", f"{COLS.FG_RED}Failed"]
-
-
-class ConfigError(Exception):
-	"""
-	The configuration file is not valid, the message tells the line and what is wrong
-	"""
 
 
 def load_yaml(lines: list[str]) -> dict[str, any]:
@@ -759,7 +750,6 @@ def parse_config_file(profile: str) -> dict[str, any]:
 
 	settings: dict[str, any] = {
 	 "target": "exe",                      # the final product of the compilation: an executable a static library or a dynamic one
-	 "type": "gcc",                        # type of compiler gcc like or rust like generally
 	 "compiler": "gcc",                    # name of the compiler and linker executable
 	 "linker": "gcc",
 	 "cargs": "",                          # compiler and linker args
@@ -795,8 +785,6 @@ def parse_config_file(profile: str) -> dict[str, any]:
 	compiler_settings = get_value(config_file, "compiler")
 
 	settings[SETTING_COMPILER] = get_value(compiler_settings, "compiler_exe", DEFAULT_COMPILER)
-
-	settings[SETTING_TYPE] = get_value(compiler_settings, "compiler_style", DEFAULT_COMPILER)
 
 	settings[SETTING_TARGET] = get_value(compiler_settings, "target", DEFAULT_COMPILATION_TARGET).lower()
 
@@ -1068,22 +1056,6 @@ def compile(to_compile: list[tuple[str, str, str]], settings: dict, compilations
 		threading.Thread(target=exe_command, args=(command, result, settings[SETTING_SEMAPHORE])).start()
 
 
-def resolve_libs(paths: list[str], names: list[str]) -> str:
-
-	res = ""
-
-	for lname in names:
-		root = " "
-		libname = f"lib{lname}.a"
-		for lpath in paths:
-			if os.path.isfile(lpath + "/" + libname):
-				root = f" {lpath}/"
-				break
-		res = res + root + libname
-
-	return res.strip()
-
-
 def link(settings: dict, status: dict) -> None:
 	"""
 	Link together all the files that have been compiled with the specified libraries and arguments
@@ -1321,7 +1293,7 @@ class ArgumentParser(argparse.ArgumentParser):
 
 def threads_number(value: str) -> int:
 	"""
-	Type of the `-n` argument: -1 (as many threads as compilation units) or a number greater than 0
+	Type of the `-n` argument: a number greater than 0
 	"""
 
 	try:
@@ -1407,11 +1379,7 @@ def main():
 	settings = parse_config_file(compilation_profile)
 
 	if args.threads is not None:
-		# -1 is as many threads as compilation units
-		if args.threads > 0:
-			settings[SETTING_SEMAPHORE] = threading.Semaphore(args.threads)
-		else:
-			settings[SETTING_SEMAPHORE] = threading.Semaphore(12)
+		settings[SETTING_SEMAPHORE] = threading.Semaphore(args.threads)
 
 	# printing options
 	if args.skip_reports is not None:
@@ -1486,8 +1454,4 @@ def main():
 
 
 if __name__ == "__main__":
-	try:
-		main()
-	except ConfigError as e:
-		print(f"{COLS.FG_RED}Invalid configuration file \"{CONFIG_FILENAME}\", {e} Exiting{COLS.RESET}")
-		exit(5)
+	main()
