@@ -32,7 +32,6 @@
 # FIXME: the makefile prevent make from detecting if the source files have been modified
 
 import subprocess           # execute command on the cmd / bash / whatever
-import shlex                # split a command into its arguments
 import os                   # get directories file names
 import shutil               # remove a directory tree
 import hashlib              # for calculating hashes
@@ -649,6 +648,56 @@ def cmd(command: list[str]) -> [subprocess.Popen, str, str]:
 	return stream, out, err
 
 
+def split_args(key: str, value: str) -> list[str]:
+	"""
+	Splits the given arguments string (`compiler_args`, `linker_args`) at the blanks that are not inside quotes
+	"""
+
+	if not value.strip():
+		return []
+
+	fragments = []
+
+	was_space = value[0].isspace()
+	quotation = None
+	frag_start = 0
+	for i in range(len(value)):
+		val = value[i]
+		is_space = val.isspace()
+
+		if val == "'" or val == '"':
+			if quotation is None:
+				if was_space:
+					frag_start = i # an argument that starts with a quote starts here, not at the previous blank
+				quotation = val[0]
+				continue
+			elif quotation == val[0]:
+				quotation = None
+				was_space = False
+				continue
+
+		if quotation is not None:
+			continue
+
+		if was_space and not is_space:
+			frag_start = i
+
+		if not was_space and is_space:
+			fragments.append(value[frag_start: i])
+			frag_start = i + 1
+
+		was_space = is_space
+
+	if quotation is not None:
+		print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} Unterminated quote in '{key}': {value}")
+		exit(1)
+
+	if not was_space:
+		fragments.append(value[frag_start:])
+
+	return fragments
+
+
 def exe_command(command: list[str], status: dict, sem: threading.Semaphore) -> int:
 	"""
 	Execute the given command, set the ouput and return code to the correct structure for managing multithreading
@@ -835,8 +884,8 @@ def parse_config_file(profile: str) -> dict[str, any]:
 	# --- Compiler and Linker arguments ---
 	#
 
-	settings[SETTING_CARGS] = shlex.split(get_value(profile_settings, "compiler_args", default_configuration["compiler_args"]))
-	settings[SETTING_LARGS] = shlex.split(get_value(profile_settings, "linker_args", default_configuration["linker_args"]))
+	settings[SETTING_CARGS] = split_args("compiler_args", get_value(profile_settings, "compiler_args", default_configuration["compiler_args"]))
+	settings[SETTING_LARGS] = split_args("linker_args", get_value(profile_settings, "linker_args", default_configuration["linker_args"]))
 
 	return settings
 
@@ -1086,7 +1135,7 @@ def exe_script(name: str, settings: dict) -> int:
 	 "name": nm,
 	 "output": "",
 	 "errors": "",
-	 "command": command
+	 "command": [nm, settings[SETTING_PROFILE]]
 	}
 	threading.Thread(target=exe_command, args=(command, result, settings[SETTING_SEMAPHORE])).start()
 	print_progress([result], settings)
