@@ -247,7 +247,7 @@ class COLS:
 		PROGRESS_STATUS = ["Processing", "Done", "Failed"]
 
 
-PROGRRESS_PREFIXES: list[str] = ["|", "+", "-"]
+PROGRESS_PREFIXES: list[str] = ["|", "+", "-"]
 PROGRESS_STATUS: list[str] = [f"{COLS.FG_BLUE}Processing", f"{COLS.FG_GREEN}Done", f"{COLS.FG_RED}Failed"]
 
 
@@ -470,7 +470,7 @@ def get_compilation_status(item: dict[str, str], tick: int = 0) -> str:
 
 	curr_spinner = SPINNERS[tick % len(SPINNERS)]
 
-	prefix: str = " " + PROGRRESS_PREFIXES[item["result"]] + " "
+	prefix: str = " " + PROGRESS_PREFIXES[item["result"]] + " "
 	suffix: str = " " + PROGRESS_STATUS[item["result"]]
 
 	if item["result"] == 0:                 # Still compiling
