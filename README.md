@@ -16,9 +16,9 @@ Sometimes there are some variations from project to project, e.g. some times I u
 
 A config file (`icb.yaml`) is usually needed. A `yaml` file that specify compiler, directories, lbraries and other compilation options.
 
-Given the source directories (aka the directories containing source files) it attempts to compile all of the file recognized as source files (aka .c, .cpp .c++ ...) that have been modified since the last compilation
-To know which files have been modified it computes an hash of the file itself and compares it to a saved copy of the previous compilation (the hashes are stored unceremoniously in `files_hash.txt`)
-This check is also performed recursively for every `#include` the file contain. So, if an include file is changed (even at the system level) the modification is propagated through all the source files that use it. 
+Given the source directories (aka the directories containing source files) it attempts to compile all of the file recognized as source files (`.c`, `.cpp`, `.cxx`, `.c++`, `.cc`, `.C`, `.s`, `.S`) that have been modified since the last compilation
+To know which files have been modified it computes an hash of the file itself and compares it to a saved copy of the previous compilation (the hashes are stored unceremoniously in the `files_hash` file of the profile directory)
+This check is also performed recursively for every `#include` the file contain. So, if an include file is changed the modification is propagated through all the source files that use it. The includes are the ones `gcc -MM` reports: headers found through the include directories (`include_dirs`, `-I`), not the system headers (`<stdio.h>`, `-isystem`). `icb` needs Python 3.10 or newer and `gcc` (the includes are always listed with `gcc -MM`).
 
 Different profiles are supported, they are just free floating keys in the root of the config file, that can be used via `-p profilename`.
 For each profile a new subdirectory is created in the temp_dir folder to contain the object files for that specific profile avoiding different profile to poison each other (i.e. ./<temp_dir>/<pname>
@@ -112,60 +112,38 @@ Parse the config files and the profile, then saves the useful data in an interna
 
 If the `pre` key is present in `scripts` execute the given script with the current profile name as the first argument 
 
-Lists all of the files that are in the `source_dirs` and select only the one that can be compiled (e.g. .c, .cpp. .h) and have been modified
-> Early exit if no files to compile are found
+Lists all of the files that are in the `source_dirs` and select only the one that can be compiled (`.c`, `.cpp`, `.cxx`, `.c++`, `.cc`, `.C`, `.s`, `.S`) and have been modified (headers are not listed, they are checked through the includes of the sources)
+> If there are no files to compile the compilation is skipped, but the link and the `post` script still run
 
 Creates a thread that calls the given compiler with all of the correct arguments for each file that needs to be compiled
 
 When all the threads are done prints all of the compiler output
 > Early exit if there is an error
 
-Calls the given linker on all of the object files present in the profile directory and prints its output
-> If a source file has been renamed or removed its old object file will remain in the object profile directory, an `rm` might be needed to prevent linking it with the final product
+Calls the given linker on the object files of the current source files and prints its output
+> If a source file has been renamed or removed its old object file remains in the object profile directory but it is not linked, `--clean` removes it
 
 If the `post` key is present in `scripts` execute the given script
 
-Saves the new hashes that have been generated
-> If a complete compilation (`-a` switch) has been requested this step is skipped
+Saves the new hashes that have been generated (right after the compilation, without the ones of the files that failed, so those are compiled again; a complete compilation with `-a` saves them as well)
 
 ## Makefile export
 
-The makefile export might look a little 'quirky'
+`icb -e` does not compile: it writes a `Makefile` in the project directory (`project_dir`) that builds the same thing, so the project can be built with `make` where `icb` is not available. Run it again after every change of `icb.yaml` (the objects depend on the `Makefile`, so a new one rebuilds everything).
 
-Firstly dumps the general (such as compiler and directories) in specific variables
-Secondly it figures all the source files that will be used and all the object files that will be produced and puts them in their own variables
+- the variables hold the compiler, the linker, the executable and the include arguments; each profile has its own `<PROFILE>_CARGS`, `<PROFILE>_LARGS`, `<PROFILE>_LIBPATH`, `<PROFILE>_LIBNAMES` and `<PROFILE>_OBJS`
+- the objects mirror the source tree (`src/net/work.c` becomes `<temp_dir>/<profile>/src/net/work.c.o`), so one generic rule per profile and per source extension compiles them all. They are not the objects `icb` makes (those have flat, hashed names), the two tools do not share them
+- the headers are tracked by the compiler (`-MMD -MP`): changing one rebuilds the sources that include it
+- `make <profile>` builds a profile: the `pre` script, then the objects, the link and the `post` script, in that order, also with `make -j`. A plain `make` builds the `default` profile, or the first one if there is no `default`
+- `make <profile>-link` skips the scripts; `make clean` removes the temp directory and the executable, `make clean-<profile>` only the objects of a profile
+- `target: lib` archives the objects (the archive is removed first, like `icb` does)
 
-> even if `PROFILE` is empty it is only substituted when the rules are excetued
-
-The `.SUFFIXES` is needed to prevent any implicit rule form firing
-
-And the rule `$(SOURCES):` is needed to compile object files from the sources
-> the object filename is obtained from the source filename
-
-Each profile has its own variables, and for each profile there is a linking rule and a general rule.
-The general rule calls, if present, any pre or post script at the required time (using the `|` after the `:`).
-The linking rule instead overrides some global variables (`CARGS` and `PROFILE`) to tell the `$(SOURCES)` rule which args and which directory to use when compiling
-
-The default profile is also added as a dummy in case it might be self sufficient, but its settings are propagated through all the other profiles
-
-Lastly the `clean` rule is defined and all of the script rules are marked as `.PHONY`
+Paths with blanks or any of `: % # $ * ? [ ] \` cannot be used as targets by `make`, and a source outside the project directory (`../ext`, an absolute path) has no place in the mirrored tree: `icb -e` refuses them (exit code 13). The scripts are called as `./<script> <profile>`, `compiler_args` and `linker_args` are written quoted, as `icb` passes them.
 
 
 ## Known problems
 
 NONE
-
-Next..
-jkjk
-
-### Modified files are not identified properly
-
-Yes they are, but not immediatly
-
-When checking if a file has been modified or not the search stops at the first dependency that has been, in fact, modified.
-This means that when `files_hash.txt` is empty, or simply a minimally complex amount of headers have been added, many calls to the builder are needed to reach the 'top' of the include chain
-
-This is fixable but I'm probably not going to since it's not that big of a problem
 
 ## Options:
 
@@ -177,8 +155,8 @@ general options
 
 	-a                    disregard the saved hash and rebuild the entire project
 	-p <profile-name>     utilize the given profile specifies in the config file
-	-e                    do not compile and export the `icb.json` as a Makefile
-	--gen                 writes in the current directory an empty `icb.json` file
+	-e                    do not compile and export the project as a `Makefile` (see "Makefile export")
+	--gen                 writes in the current directory an empty `icb.yaml` file
 	-n <num-of-threads>   number of parallel threads to execute at the same time, default 12
 	-h, --help            print this screen
 	--clean               clean the contents of the temp dir for the given profile, if no profile was specified, remove the entire directory
@@ -195,11 +173,32 @@ printing options
 	--no-colors           do not use colors for the output, same for compiler reports
 ```
 
-## the icb.json structure
+## Exit codes
+
+Every stage that can fail has its own exit code, so a script or a CI job can tell which one failed. The same table is at the end of `icb --help`.
+
+| code | meaning |
+| ---- | ------- |
+| 0 | success |
+| 1 | unexpected error (a Python traceback) |
+| 2 | a compilation failed |
+| 3 | the linking failed |
+| 4 | the project directory (`project_dir`) does not exist |
+| 5 | the config file (`icb.yaml`) is not valid |
+| 6 | no source file was found |
+| 7 | invalid command line |
+| 8 | `--gen`: `icb.yaml` already exists |
+| 9 | unknown `target` |
+| 10 | the `pre` script failed (the message tells its own exit status) |
+| 11 | the `post` script failed (the message tells its own exit status) |
+| 12 | `--clean` could not remove the files |
+| 13 | `-e` could not write the Makefile |
+
+## the icb.yaml structure
 
 ```yaml
 compiler:
-  compiler_style: <what kind of compiler is being used (gcc, clang, rustc)>
+  target: <what to build: exe (default), static (the same as exe) or lib (a static library, archived with the linker, e.g. `ar` with `linker_args: rcs`)>
   compiler_exe: <path to the compiler executable>
   linker_exe: <path to the linker executable>
 
@@ -220,9 +219,23 @@ directories:
     post: <script to execute after the compilation end>
 ```
 
+### Arguments
+
+`compiler_args` and `linker_args` are split into arguments when the file is read, and the compiler and the linker are started with that list of arguments. There is no shell involved, so:
+
+- the value is split at the blanks (spaces and tabs) that are not inside quotes
+- a pair of quotes (`"` or `'`) keeps what is inside it together, blanks included, and the quotes **stay** in the argument exactly as written: `-DNAME="a b"` is one argument and the compiler receives it with its quotes. That is what makes `-DVERSION="0.9.3"` define a string
+- a quote that is never closed is an error (`icb` prints it and exits with code 1)
+- a `\` is a normal character, there is no escape
+- nothing is expanded or interpreted: `$VAR`, `$(command)`, `~`, `*`, `&&`, `|`, `>` and the like reach the compiler as they are
+
+So `compiler_args: -g -DVERSION="0.9.3" -DICON="/usr/share/icons/a.png"` works as it is written. The way a shell keeps the quotes, `'-DVERSION="0.9.3"'`, does not work here: the single quotes would be part of the argument.
+
+The value has to be a string, a list is not accepted.
+
 ### Comments
 
-Comments are **not supported**: `#` has no special meaning in `icb.yaml`. Everything after the `:` is the value, so a `# ...` at the end of a line is part of that value (after a list, `[a, b] # ...`, it is an error), and a line that starts with `#` is read like any other line: it has to be a `key: value` line, without a `:` the file is rejected. Do not put comments in the file. For `compiler_args`, `linker_args` and the scripts this matters even more: the value is passed to the shell, which treats everything after a `#` as its own comment, so the rest of the command is silently cut.
+Comments are **not supported**: `#` has no special meaning in `icb.yaml`. Everything after the `:` is the value, so a `# ...` at the end of a line is part of that value (after a list, `[a, b] # ...`, it is an error), and a line that starts with `#` is read like any other line: it has to be a `key: value` line, without a `:` the file is rejected. Do not put comments in the file. For `compiler_args` and `linker_args` this matters even more: there is no shell, so a `# debug build` at the end of the value is not cut, `#`, `debug` and `build` are passed to the compiler as arguments and the build fails.
 
 ### Errors in the file
 

@@ -26,8 +26,7 @@
 # Done: implicit empty configuration if no config file is found
 # Done: better argument parsing
 # TODO: use a better tool to get the includes off a file
-# TODO: implement static and dynamic compilation targets
-# FIXME: the include chain stops on the first modified include, instead of reporting all of them
+# TODO: implement the dynamic (shared) library target
 
 import subprocess           # execute command on the cmd / bash / whatever
 import re                   # regular expressions
@@ -44,7 +43,6 @@ from typing import Callable # for callable
 
 TEMPLATE = """compiler:
   target: exe
-  compiler_style: gcc
   compiler_exe: gcc
   linker_exe: gcc
 
