@@ -462,11 +462,10 @@ def print_progress(statuses: list[dict], settings: dict) -> None:
 
 	if not sys.stdout.isatty():
 		for item in statuses:
-			while True:
-				if item["result"] == COMPILATION_STATUS_DONE:
-					break
-				else:
-					time.sleep(0.15)
+			while item["result"] == COMPILATION_STATUS_COMPILING:
+				time.sleep(0.15)
+			print(get_compilation_status(item, 0), end="")
+		return
 
 	GO_UP = "\x1b[1A"
 	CLEAR_LINE = "\x1b[2K"
@@ -636,14 +635,14 @@ def cmd(command: list[str]) -> [subprocess.Popen, str, str]:
 	"""
 	Executes the given command, and returns the Popen stream, stdout and stderr
 	"""
+	if command == []:
+		return subprocess.CompletedProcess(command, 127), "", "No command"
 	try:
 		stream = subprocess.Popen(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", errors='ignore')
 	except FileNotFoundError:
-		print(f"{COLS.FG_RED}File Not Found, '{command[0]}'{COLS.RESET}")
-		return subprocess.CompletedProcess(command, 127), "", ""
+		return subprocess.CompletedProcess(command, 127), "", f"File Not Found, '{command[0]}'"
 	except (OSError, ValueError) as e:
-		print(e)
-		return subprocess.CompletedProcess(command, 127), "", ""
+		return subprocess.CompletedProcess(command, 127), "", e.__repr__()
 
 	out, err = stream.communicate() # execute the command and get the result
 
@@ -654,6 +653,10 @@ def split_args(key: str, value: str) -> list[str]:
 	"""
 	Splits the given arguments string (`compiler_args`, `linker_args`) at the blanks that are not inside quotes
 	"""
+
+	if not isinstance(value, str):
+		print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} The value in '{key}' is not a string")
+		exit(1)
 
 	if not value.strip():
 		return []
@@ -691,7 +694,7 @@ def split_args(key: str, value: str) -> list[str]:
 		was_space = is_space
 
 	if quotation is not None:
-		print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} Unterminated quote in '{key}': {value}")
+		print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} Unterminated quote in '{key}': {value}")
 		exit(1)
 
 	if not was_space:
@@ -1372,6 +1375,9 @@ def main():
 		create_makefile()
 		exit(0)
 
+	if args.no_colors or not sys.stdout.isatty():
+		COLS.erase_all()
+
 	# generate an empty profile
 	if args.gen:
 		try:
@@ -1388,6 +1394,8 @@ def main():
 	# settings is garanteted to have all of the necessary values
 	# this also changes the directory to the specified project dir
 	settings = parse_config_file(compilation_profile)
+	if args.no_colors or not sys.stdout.isatty():
+		settings[SETTING_PRINTING][SETTING_COLORS] = False
 
 	if args.threads is not None:
 		settings[SETTING_SEMAPHORE] = threading.Semaphore(args.threads)
@@ -1398,10 +1406,6 @@ def main():
 
 	if args.skip_progress is not None:
 		settings[SETTING_PRINTING][SETTING_SKIP_PROGRESS] = args.skip_progress
-
-	if args.no_colors or not sys.stdout.isatty():
-		COLS.erase_all()
-		settings[SETTING_PRINTING][SETTING_COLORS] = False
 
 	if args.clean:
 		clean_temp_dir(compilation_profile, settings[SETTING_OBJECTS_PATH])
