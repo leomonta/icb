@@ -42,6 +42,7 @@ import argparse             # for parsing the command line arguments
 import copy                 # for deep copy
 from typing import Callable # for callable
 
+
 TEMPLATE = """compiler:
   target: exe
   compiler_style: gcc
@@ -459,6 +460,14 @@ def print_progress(statuses: list[dict], settings: dict) -> None:
 	Prints the given `statuses` until they are all done
 	"""
 
+	if not sys.stdout.isatty():
+		for item in statuses:
+			while True:
+				if item["result"] == COMPILATION_STATUS_DONE:
+					break
+				else:
+					time.sleep(0.15)
+
 	GO_UP = "\x1b[1A"
 	CLEAR_LINE = "\x1b[2K"
 
@@ -561,7 +570,9 @@ def compile_and_command(compilation_targets: list[str], settings: dict, link_onl
 
 		# the objects of the files that compiled are up to date, the failed files must stay "modified"
 		# (without a hash they are compiled again, even if their content goes back to the old one)
-		save_new_hashes({key: value for key, value in new_hashes.items() if key not in failed_sources}, hash_path)
+		save_new_hashes({
+		 key: value for key, value in new_hashes.items() if key not in failed_sources
+		}, hash_path)
 
 		# all compilations done, linking
 		if compilation_failed:
@@ -674,7 +685,7 @@ def split_args(key: str, value: str) -> list[str]:
 			frag_start = i
 
 		if not was_space and is_space:
-			fragments.append(value[frag_start: i])
+			fragments.append(value[frag_start:i])
 			frag_start = i + 1
 
 		was_space = is_space
@@ -1388,7 +1399,7 @@ def main():
 	if args.skip_progress is not None:
 		settings[SETTING_PRINTING][SETTING_SKIP_PROGRESS] = args.skip_progress
 
-	if args.no_colors:
+	if args.no_colors or not sys.stdout.isatty():
 		COLS.erase_all()
 		settings[SETTING_PRINTING][SETTING_COLORS] = False
 
