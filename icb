@@ -70,6 +70,23 @@ default:
 NOTES = """notes:
 
   Any change in the config file (`icb.yaml`) triggers a full rebuild of the profile being built.
+
+exit codes:
+
+   0  success
+   1  unexpected error (a traceback)
+   2  a compilation failed
+   3  the linking failed
+   4  the project directory does not exist
+   5  the config file (`icb.yaml`) is not valid
+   6  no source file was found
+   7  invalid command line
+   8  --gen: `icb.yaml` already exists
+   9  unknown target
+  10  the pre script failed
+  11  the post script failed
+  12  --clean could not remove the files
+  13  -e could not write the Makefile
 """
 
 CONFIG_FILENAME = "icb.yaml"
@@ -78,6 +95,20 @@ HASH_FILENAME = "files_hash"
 
 DEFAULT_COMPILER = "gcc"
 DEFAULT_COMPILATION_TARGET = "exe"
+
+# exit codes, one for each stage that can fail, 0 is success and 1 is left to Python for an uncaught exception
+EXIT_COMPILE = 2
+EXIT_LINK = 3
+EXIT_PROJECT_DIR = 4
+EXIT_CONFIG = 5
+EXIT_NO_SOURCES = 6
+EXIT_COMMAND_LINE = 7
+EXIT_GEN = 8
+EXIT_TARGET = 9
+EXIT_PRE_SCRIPT = 10
+EXIT_POST_SCRIPT = 11
+EXIT_CLEAN = 12
+EXIT_EXPORT = 13
 
 EMPTY_PROFILE = {
  "libraries_names": [],
@@ -270,8 +301,8 @@ def get_yaml_array(lines: list[str], line_num: int, start_index: int, key_indent
 
 		# if a line, other than the starting one, has a smaller indentation it has to be the closing ]. else that's an error
 		if num > line_num and line.strip() != "" and get_indentation(line) <= key_indent and not line.lstrip().startswith("]"):
-			print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {num + 1}: the list opened at line {line_num + 1} is not closed")
-			exit(1)
+			print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {num + 1}: the list opened at line {line_num + 1} is not closed")
+			sys.exit(EXIT_CONFIG)
 
 		while col < len(line):
 			char = line[col]
@@ -286,8 +317,8 @@ def get_yaml_array(lines: list[str], line_num: int, start_index: int, key_indent
 				if depth == 0: # array end
 					after = line[col:].strip()
 					if after != "":
-						print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {num + 1}: unexpected '{after}' after the closing ']'")
-						exit(1)
+						print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {num + 1}: unexpected '{after}' after the closing ']'")
+						sys.exit(EXIT_CONFIG)
 					elem = " ".join(elem.split())
 					if elem != "":
 						elems.append(elem)
@@ -306,8 +337,8 @@ def get_yaml_array(lines: list[str], line_num: int, start_index: int, key_indent
 		num += 1
 		col = 0
 
-	print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: the list is never closed")
-	exit(1)
+	print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: the list is never closed")
+	sys.exit(EXIT_CONFIG)
 
 
 def load_yaml_recursive(lines: list[str], line_num: int, prev_indent: int) -> tuple[dict[str, any], int]:
@@ -336,26 +367,26 @@ def load_yaml_recursive(lines: list[str], line_num: int, prev_indent: int) -> tu
 		if section_indent == -1:
 			section_indent = curr_indent
 		elif curr_indent > section_indent:
-			print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: unexpected indentation")
-			exit(1)
+			print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: unexpected indentation")
+			sys.exit(EXIT_CONFIG)
 		elif curr_indent < section_indent:
-			print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: the indentation does not match any section")
-			exit(1)
+			print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: the indentation does not match any section")
+			sys.exit(EXIT_CONFIG)
 
 		colon = line.find(":")
 		if colon == -1:
-			print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: expected 'key: value', found '{line.strip()}'")
-			exit(1)
+			print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: expected 'key: value', found '{line.strip()}'")
+			sys.exit(EXIT_CONFIG)
 
 		key = line[:colon].strip()
 		value = line[colon + 1:].strip()
 
 		if key == "":
-			print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: the key is empty")
-			exit(1)
+			print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: the key is empty")
+			sys.exit(EXIT_CONFIG)
 		if key in res:
-			print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: the key '{key}' is already defined in this section")
-			exit(1)
+			print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} line {line_num + 1}: the key '{key}' is already defined in this section")
+			sys.exit(EXIT_CONFIG)
 
 		if value.startswith("["):
 			res[key], line_num = get_yaml_array(lines, line_num, line.find("[", colon), curr_indent)
@@ -410,8 +441,8 @@ def get_array(d: any, key: str, val: list) -> list:
 		return val
 
 	if isinstance(v, dict):
-		print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} '{key}' must be a list, found a section")
-		exit(1)
+		print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} '{key}' must be a list, found a section")
+		sys.exit(EXIT_CONFIG)
 	if isinstance(v, str):
 		return val if v.strip() == "" else [v]
 	return v
@@ -575,8 +606,8 @@ def compile_and_command(compilation_targets: list[str], settings: dict, link_onl
 
 		# all compilations done, linking
 		if compilation_failed:
-			print(f"\n{COLS.FG_RED} --- Linking skipped due to errors in compilation process! ---{COLS.RESET}")
-			sys.exit(2)
+			print(f"\n {COLS.FG_RED}[COMPILE ERROR]{COLS.RESET} Linking skipped due to errors in the compilation process")
+			sys.exit(EXIT_COMPILE)
 
 		# cleaning prev compilation data
 		compilations.clear()
@@ -604,8 +635,8 @@ def compile_and_command(compilation_targets: list[str], settings: dict, link_onl
 	print_report([link_status], settings)
 
 	if link_status["result"] == COMPILATION_STATUS_FAILED:
-		print(f"\n{COLS.FG_RED} --- Errors in linking process! ---{COLS.RESET}")
-		sys.exit(3)
+		print(f"\n {COLS.FG_RED}[LINK ERROR]{COLS.RESET} Errors in the linking process")
+		sys.exit(EXIT_LINK)
 
 
 def parse_file_path(filename: str) -> tuple[str, str, str] | None:
@@ -656,7 +687,7 @@ def split_args(key: str, value: str) -> list[str]:
 
 	if not isinstance(value, str):
 		print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} The value in '{key}' is not a string")
-		exit(1)
+		sys.exit(EXIT_CONFIG)
 
 	if not value.strip():
 		return []
@@ -695,7 +726,7 @@ def split_args(key: str, value: str) -> list[str]:
 
 	if quotation is not None:
 		print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} Unterminated quote in '{key}': {value}")
-		exit(1)
+		sys.exit(EXIT_CONFIG)
 
 	if not was_space:
 		fragments.append(value[frag_start:])
@@ -747,7 +778,7 @@ def get_includes(file: str, full_args: list[str]) -> list[str] | None:
 	stream, out, err = cmd(["gcc", "-MM", *full_args, file])
 
 	if stream.returncode != 0:
-		print(f"{COLS.FG_RED}[PRE PROCESSOR ERROR]{COLS.RESET} {err}")
+		print(f" {COLS.FG_RED}[PRE PROCESSOR ERROR]{COLS.RESET} {err}")
 		return None
 
 	# long live functional programming innit
@@ -803,8 +834,8 @@ def parse_config_file(profile: str) -> dict[str, any]:
 	settings[SETTING_TARGET] = get_value(compiler_settings, "target", DEFAULT_COMPILATION_TARGET).lower()
 
 	if settings[SETTING_TARGET] not in STATIC_TARGETS and settings[SETTING_TARGET] not in LIBRARY_TARGETS:
-		print(f"{COLS.FG_RED}Unknown target \"{settings[SETTING_TARGET]}\". Exiting{COLS.RESET}")
-		exit(4)
+		print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} Unknown target \"{settings[SETTING_TARGET]}\"")
+		sys.exit(EXIT_TARGET)
 
 	# only gcc like compilers (gcc, clang) are supported for now
 	settings[SETTING_SPECIFICS] = COMPILER_SPECIFIC_ARGS
@@ -826,8 +857,8 @@ def parse_config_file(profile: str) -> dict[str, any]:
 	try:
 		os.chdir(settings[SETTING_PROJECT_PATH])
 	except FileNotFoundError:
-		print(f"{COLS.FG_RED}Nonexistant project directory \"{settings[SETTING_PROJECT_PATH]}\" Exiting{COLS.RESET}")
-		exit(4)
+		print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} Nonexistent project directory \"{settings[SETTING_PROJECT_PATH]}\"")
+		sys.exit(EXIT_PROJECT_DIR)
 
 	# name of the final executable
 	settings[SETTING_EXE_PATH_NAME] = get_value(directories_settings, "exe_path_name", "a.out")
@@ -1165,7 +1196,7 @@ def create_makefile():
 	profile_names = get_all_profiles_names()
 
 	if len(profile_names) == 0:
-		print(f"{COLS.FG_RED}[ERROR]{COLS.RESET} At least one profile is needed in the config_file, but none found")
+		print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} At least one profile is needed in the config_file, but none found")
 
 	# any profile is fine for the non rofile specific settings
 	generic_settings = parse_config_file(profile_names[0])
@@ -1292,7 +1323,7 @@ def join_arg_list(arr: list, joiner: str) -> list[str]:
 
 class ArgumentParser(argparse.ArgumentParser):
 	"""
-	It exits with 1, 2 is the exit code of a failed compilation
+	It exits with EXIT_COMMAND_LINE, 1 is left to the uncaught exceptions and 2 is the exit code of a failed compilation
 	"""
 
 	def __init__(self, *args, **kwargs):
@@ -1301,8 +1332,8 @@ class ArgumentParser(argparse.ArgumentParser):
 
 	def error(self, message: str):
 		self.print_usage(sys.stderr)
-		print(f"{COLS.FG_RED}{message} Exiting{COLS.RESET}", file=sys.stderr)
-		exit(1)
+		print(f" {COLS.FG_RED}[COMMAND LINE ERROR]{COLS.RESET} {message}", file=sys.stderr)
+		sys.exit(EXIT_COMMAND_LINE)
 
 
 def threads_number(value: str) -> int:
@@ -1313,12 +1344,12 @@ def threads_number(value: str) -> int:
 	try:
 		number = int(value)
 	except ValueError:
-		print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} Invalid number of threads '{value}'")
-		exit(1)
+		print(f" {COLS.FG_RED}[COMMAND LINE ERROR]{COLS.RESET} Invalid number of threads '{value}'")
+		sys.exit(EXIT_COMMAND_LINE)
 
 	if number <= 0:
-		print(f"{COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} The number of threads must be grater than 0, not '{value}'")
-		exit(1)
+		print(f" {COLS.FG_RED}[COMMAND LINE ERROR]{COLS.RESET} The number of threads must be greater than 0, not '{value}'")
+		sys.exit(EXIT_COMMAND_LINE)
 
 	return number
 
@@ -1368,12 +1399,20 @@ def enumerate_source_files(source_dirs: list[str]) -> list[str]:
 
 def main():
 
+	# the command line errors are printed while parsing, before the options are known
+	if "--no-colors" in sys.argv[1:] or not sys.stdout.isatty():
+		COLS.erase_all()
+
 	args = parse_arguments(sys.argv[1:])
 
 	# makefile option
 	if args.export:
-		create_makefile()
-		exit(0)
+		try:
+			create_makefile()
+		except OSError as e:
+			print(f" {COLS.FG_RED}[EXPORT ERROR]{COLS.RESET} Could not export the Makefile: {e}")
+			sys.exit(EXIT_EXPORT)
+		sys.exit(0)
 
 	if args.no_colors or not sys.stdout.isatty():
 		COLS.erase_all()
@@ -1384,9 +1423,9 @@ def main():
 			with open(CONFIG_FILENAME, "x") as f:
 				f.write(TEMPLATE)
 		except FileExistsError:
-			print(f"{COLS.FG_RED}\"{CONFIG_FILENAME}\" already exists, remove it to generate a new one Exiting{COLS.RESET}")
-			exit(1)
-		exit(0)
+			print(f" {COLS.FG_RED}[GEN ERROR]{COLS.RESET} \"{CONFIG_FILENAME}\" already exists, remove it to generate a new one")
+			sys.exit(EXIT_GEN)
+		sys.exit(0)
 
 	# None if the switch is not set
 	compilation_profile = args.profile
@@ -1408,21 +1447,25 @@ def main():
 		settings[SETTING_PRINTING][SETTING_SKIP_PROGRESS] = args.skip_progress
 
 	if args.clean:
-		clean_temp_dir(compilation_profile, settings[SETTING_OBJECTS_PATH])
-		exit(0)
+		try:
+			clean_temp_dir(compilation_profile, settings[SETTING_OBJECTS_PATH])
+		except OSError as e:
+			print(f" {COLS.FG_RED}[CLEAN ERROR]{COLS.RESET} Could not clean '{settings[SETTING_OBJECTS_PATH]}': {e}")
+			sys.exit(EXIT_CLEAN)
+		sys.exit(0)
 
 	if settings[SETTING_SCRIPTS]["pre"] != "":
 		print(COLS.FG_GREEN, " --- Pre Script ---", COLS.RESET)
 		ret = exe_script("pre", settings)
 		if ret != 0:
-			print(f"{COLS.FG_RED}Error in the 'pre script', Aborting{COLS.RESET}")
-			exit(6)
+			print(f" {COLS.FG_RED}[PRE SCRIPT ERROR]{COLS.RESET} The script failed (exit status {ret}), aborting")
+			sys.exit(EXIT_PRE_SCRIPT)
 
 	settings[SETTING_SOURCE_FILES] = enumerate_source_files(settings[SETTING_SOURCES])
 
 	if not settings[SETTING_SOURCE_FILES]:
-		print(f"{COLS.FG_RED}No source files found, check \"source_dirs\" in \"{CONFIG_FILENAME}\" Exiting{COLS.RESET}")
-		exit(6)
+		print(f" {COLS.FG_RED}[CONFIG ERROR]{COLS.RESET} No source files found, check \"source_dirs\" in \"{CONFIG_FILENAME}\"")
+		sys.exit(EXIT_NO_SOURCES)
 
 	if compilation_profile is None:
 		compilation_profile = "default"
@@ -1462,8 +1505,8 @@ def main():
 		print("\n", COLS.FG_GREEN, " --- Post Script ---", COLS.RESET)
 		ret = exe_script("post", settings)
 		if ret != 0:
-			print(f"{COLS.FG_RED}Error in the 'post script', Aborting{COLS.RESET}")
-			exit(6)
+			print(f" {COLS.FG_RED}[POST SCRIPT ERROR]{COLS.RESET} The script failed (exit status {ret}), aborting")
+			sys.exit(EXIT_POST_SCRIPT)
 
 	save_new_hashes(new_hashes, hash_path)
 
